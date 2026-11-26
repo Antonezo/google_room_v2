@@ -18,6 +18,7 @@ export let plasticGreenBaseTex, plasticGreenNormalTex, plasticGreenRoughTex;
 export let rubberBaseTex, rubberNormalTex, rubberRoughTex;
 // Поверхность выдвижных полок Room 1.
 export let shelfColorTex, shelfNormalTex, shelfRoughTex;
+export let stage5RubberColorTex, stage5RubberNormalTex, stage5RubberRoughTex;
 
 export function loadGameAssets(onProgress, onComplete) {
   const manager = new THREE.LoadingManager();
@@ -50,6 +51,21 @@ export function loadGameAssets(onProgress, onComplete) {
   tileRoughTex = textureLoader.load("Image/rough_1k.png", (t) =>
     setupTiling(t, repeatX, repeatY),
   );
+
+  stage5RubberColorTex = textureLoader.load(
+  "Image/Rubber-stage5-room1-Color.png",
+  (t) => setupShelfTexture(t, true),
+);
+
+stage5RubberNormalTex = textureLoader.load(
+  "Image/Rubber-stage5-room1-NormalGL.png",
+  (t) => setupShelfTexture(t),
+);
+
+stage5RubberRoughTex = textureLoader.load(
+  "Image/Rubber-stage5-room1-Roughness.png",
+  (t) => setupShelfTexture(t),
+);
 
   marbleBaseTex = textureLoader.load("Image/marble_69_basecolor-1K.png");
   marbleNormalTex = textureLoader.load("Image/marble_69_normal-1K.png");

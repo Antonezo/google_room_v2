@@ -19,6 +19,9 @@ import {
   shelfColorTex,
   shelfNormalTex,
   shelfRoughTex,
+  stage5RubberColorTex,
+  stage5RubberNormalTex,
+  stage5RubberRoughTex,
 } from "./scene.js";
 
 export class LevelBuilder {
@@ -104,6 +107,7 @@ export class LevelBuilder {
     // Этап 5 — финальные полки у дальней стены.
     this.room1TutorialStage5Shelves = [];
     this.room1Stage3Modules = new Map();
+    this.room1Stage1InsetBodies = [];
 
     // Временно оставляем старые ссылки,
     // пока переводим механику на массивы.
@@ -270,9 +274,10 @@ export class LevelBuilder {
     // Сначала удаляем временные объекты и физику обучения Room 1.
     this.clearRoom1TutorialContent();
 
-  if (this.room1Stage3Modules) {
+    if (this.room1Stage3Modules) {
       this.room1Stage3Modules.clear();
     }
+    this.room1Stage1InsetBodies = [];
 
     this.room1TutorialStage3Shelves = [];
     this.room1TutorialStage3FinishShelf = null;
@@ -680,11 +685,11 @@ export class LevelBuilder {
 
     mesh.userData.skipWallMaterialUpdate = true;
     // Для Room 1 декоративная сетка
-// создаётся отдельно от геометрии стен.
-if (this.currentRoomId === 1) {
-  this.registerMesh(mesh);
-  return mesh;
-}
+    // создаётся отдельно от геометрии стен.
+    if (this.currentRoomId === 1) {
+      this.registerMesh(mesh);
+      return mesh;
+    }
 
     // ==========================================
     // ОБЩАЯ СЕТКА ПАНЕЛЕЙ
@@ -715,8 +720,6 @@ if (this.currentRoomId === 1) {
       Math.ceil((segmentStart - epsilon) / panelWidth) * panelWidth;
 
     while (seamGridPos <= segmentEnd + epsilon) {
-
-
       // Переводим координату общей сетки
       // в локальную координату текущего меша.
       const localX = seamGridPos - segmentStart - width / 2;
@@ -918,6 +921,75 @@ if (this.currentRoomId === 1) {
     return material;
   }
 
+attachCubeImpactSound(
+    body,
+    {
+      objectMaterial = "rubber",
+      soundTag = null,
+      pitchMultiplier = 1.0,
+      minImpactSpeed = 1.1,
+    } = {},
+  ) {
+    if (!body) return;
+
+    body.userData = body.userData || {};
+    body.userData.objectMaterial = objectMaterial;
+    body.userData.soundTag = soundTag;
+    if (soundTag) {
+      body.userData.surfaceMaterial = soundTag;
+    }
+    body.userData.lastCubeImpactSoundTime = -Infinity;
+
+    body.addEventListener("collide", (event) => {
+      const otherBody = event.body;
+      const contact = event.contact;
+      if (!otherBody || !contact) return;
+
+      if (otherBody.material === this.physicsManager?.matHeavy) return;
+
+      const r = contact.bi === body ? contact.ri : contact.rj;
+      const wx = body.angularVelocity.x;
+      const wy = body.angularVelocity.y;
+      const wz = body.angularVelocity.z;
+
+      const pointVx = body.velocity.x + (wy * r.z - wz * r.y);
+      const pointVy = body.velocity.y + (wz * r.x - wx * r.z);
+      const pointVz = body.velocity.z + (wx * r.y - wy * r.x);
+
+      const relVx = pointVx - otherBody.velocity.x;
+      const relVy = pointVy - otherBody.velocity.y;
+      const relVz = pointVz - otherBody.velocity.z;
+
+      const impactSpeed = Math.abs(
+        relVx * contact.ni.x +
+        relVy * contact.ni.y +
+        relVz * contact.ni.z,
+      );
+
+      if (impactSpeed < minImpactSpeed) return;
+
+      const now = performance.now();
+      if (now - body.userData.lastCubeImpactSoundTime < 180) return;
+      body.userData.lastCubeImpactSoundTime = now;
+
+     // Определяем поверхность (если удар сверху и задан topSurfaceMaterial — берём его)
+      const isTopHit = Math.abs(contact.ni.y) > 0.7;
+      const surfaceMaterial =
+        (isTopHit && otherBody.userData?.topSurfaceMaterial) ||
+        otherBody.userData?.surfaceMaterial ||
+        otherBody.userData?.objectMaterial ||
+        "ceramic";
+
+   audioManager?.playCubeImpact(impactSpeed, {
+        objectMaterial,
+        soundTag,
+        surfaceMaterial,
+        pitchMultiplier,
+        sourceBody: body,
+      });
+    });
+  }
+
   createPushableBlock({
     name,
     size,
@@ -974,6 +1046,7 @@ if (this.currentRoomId === 1) {
     body.sleepTimeLimit = 0.8;
 
     this.addBody(body);
+  this.attachCubeImpactSound(body, { objectMaterial: "plastic", pitchMultiplier: 0.95 });
 
     body.addEventListener("collide", (event) => {
       const otherBody = event.body;
@@ -1004,6 +1077,7 @@ if (this.currentRoomId === 1) {
       slideResistance,
       impactTurnSensitivity,
       slideSound: true,
+      soundMaterial: "plastic",
     });
     return { mesh, body };
   }
@@ -1070,8 +1144,10 @@ if (this.currentRoomId === 1) {
       if (audioManager?.updateBoxSlide) audioManager.updateBoxSlide(0);
       return;
     }
-
-    let maxSlideSpeed = 0;
+let maxSlideSpeed = 0;
+    let dominantSlideMaterial = "rubber";
+    let dominantSlideBody = null;
+    let activeSlidingObjects = 0;
 
     for (const obj of this.pushableObjects) {
       if (!obj || !obj.mesh || !obj.body) continue;
@@ -1101,7 +1177,7 @@ if (this.currentRoomId === 1) {
             touchingFloor = true;
             break;
           }
-        }
+         }
 
         const linearSpeed = Math.hypot(
           body.velocity.x,
@@ -1125,18 +1201,15 @@ if (this.currentRoomId === 1) {
 
         // Куб должен спокойно пролежать некоторое время,
         // а не просто на мгновение пройти через нулевую скорость.
-       if (obj.settleTimer >= 0.45) {
+        if (obj.settleTimer >= 0.45) {
           obj.rubberUntilSettled = false;
-          if (body.userData) {
-            body.userData.allowDropImpactSound = false;
-          }
 
-         body.material = this.matBox;
+          body.material = this.matBox;
 
-        body.linearDamping = 0.55;
-        body.angularDamping = 0.42;
+          body.linearDamping = 0.55;
+          body.angularDamping = 0.42;
 
-        body.wakeUp();
+          body.wakeUp();
 
           console.log("[ROOM 1] Stage 4 cube settled.");
         }
@@ -1151,7 +1224,7 @@ if (this.currentRoomId === 1) {
       //
       // Вместо этого гасим только горизонтальную скорость X/Z.
       // Вертикальную velocity.y вообще не трогаем.
-if (!obj.rubberUntilSettled && obj.slideResistance > 0 && dt > 0) {
+      if (!obj.rubberUntilSettled && obj.slideResistance > 0 && dt > 0) {
         // Проверяем, стоит ли сверху на этом кубе тяжелый шар игрока
         let pressedFromTop = false;
         for (const contact of this.world.contacts) {
@@ -1170,18 +1243,18 @@ if (!obj.rubberUntilSettled && obj.slideResistance > 0 && dt > 0) {
           }
         }
 
-  const vx = obj.body.velocity.x;
-      const vz = obj.body.velocity.z;
+        const vx = obj.body.velocity.x;
+        const vz = obj.body.velocity.z;
 
-      const horizontalSpeed = Math.hypot(vx, vz);
+        const horizontalSpeed = Math.hypot(vx, vz);
 
-      if (horizontalSpeed > 0.0001) {
+        if (horizontalSpeed > 0.0001) {
           const baseResistance = obj.slideResistance ?? 0;
           const frictionDeceleration = pressedFromTop
             ? baseResistance * 4.5
             : baseResistance;
 
-     // Ниже этой скорости считаем, что тяжёлый блок
+          // Ниже этой скорости считаем, что тяжёлый блок
           // уже практически остановился.
           const stopSpeed = 0.05; // было 0.45
 
@@ -1201,208 +1274,283 @@ if (!obj.rubberUntilSettled && obj.slideResistance > 0 && dt > 0) {
           }
 
           // Гасим опрокидывание на ровном полу, чтобы блок не прыгал на рёбрах,
-        // но оставляем разворот (y) и падение с уступов (когда velocity.y != 0)
-       
-if (
-  !obj.disableEdgeSpinDamping &&
-  Math.abs(obj.body.velocity.y) < 0.2
-) {
-  obj.body.angularVelocity.x *= 0.7;
-  obj.body.angularVelocity.z *= 0.7;
-}
+          // но оставляем разворот (y) и падение с уступов (когда velocity.y != 0)
 
+          if (
+            !obj.disableEdgeSpinDamping &&
+            Math.abs(obj.body.velocity.y) < 0.2
+          ) {
+            obj.body.angularVelocity.x *= 0.7;
+            obj.body.angularVelocity.z *= 0.7;
+          }
         }
       }
 
       obj.mesh.position.copy(obj.body.position);
       obj.mesh.quaternion.copy(obj.body.quaternion);
 
-      // Звук волочения только для больших блоков-ступенек.
-      // Красный маленький кубик не должен сюда попадать.
-      if (obj.slideSound && obj.body && !obj.rubberUntilSettled) {
-        const slideSpeed = Math.hypot(obj.body.velocity.x, obj.body.velocity.z);
+     
+      
+      // ==========================================
+      // ЗВУК СКОЛЬЖЕНИЯ В ТОЧКАХ КОНТАКТА
+      // ==========================================
 
-        maxSlideSpeed = Math.max(maxSlideSpeed, slideSpeed);
+      if (obj.slideSound && obj.body && !obj.rubberUntilSettled) {
+        const body = obj.body;
+let objectMaxSlipSpeed = 0;
+        for (const contact of this.world.contacts) {
+          const isBi = contact.bi === body;
+          const isBj = contact.bj === body;
+
+          if (!isBi && !isBj) continue;
+
+          const other = isBi ? contact.bj : contact.bi;
+
+          // Озвучиваем контакт с неподвижным окружением:
+          // полом, стенами и бордюром.
+          if (!other || other.mass !== 0) continue;
+
+          // Радиус-вектор точки контакта от центра куба.
+          const r = isBi ? contact.ri : contact.rj;
+
+          // Скорость точки контакта с учётом вращения.
+          const wx = body.angularVelocity.x;
+          const wy = body.angularVelocity.y;
+          const wz = body.angularVelocity.z;
+
+          const vx = body.velocity.x + wy * r.z - wz * r.y;
+          const vy = body.velocity.y + wz * r.x - wx * r.z;
+          const vz = body.velocity.z + wx * r.y - wy * r.x;
+
+          // Нормаль контакта.
+          const nx = contact.ni.x;
+          const ny = contact.ni.y;
+          const nz = contact.ni.z;
+
+          // Убираем скорость, направленную
+          // перпендикулярно поверхности.
+          const normalSpeed = vx * nx + vy * ny + vz * nz;
+
+          const tangentX = vx - normalSpeed * nx;
+          const tangentY = vy - normalSpeed * ny;
+          const tangentZ = vz - normalSpeed * nz;
+
+          const slipSpeed = Math.hypot(
+            tangentX,
+            tangentY,
+            tangentZ,
+          );
+
+     
+          objectMaxSlipSpeed = Math.max(
+            objectMaxSlipSpeed,
+            slipSpeed,
+          );
+
+       if (slipSpeed > maxSlideSpeed) {
+            maxSlideSpeed = slipSpeed;
+            dominantSlideMaterial = obj.soundMaterial || "rubber";
+            dominantSlideBody = body;
+          }
+          
+        }
+
+       // Даже самое лёгкое движение засчитываем
+        if (objectMaxSlipSpeed > 0.02) {
+          activeSlidingObjects++;
+        }
       }
     }
 
     if (audioManager?.updateBoxSlide) {
-      const intensity = THREE.MathUtils.clamp(
-        (maxSlideSpeed - 0.01) / 1.2,
-        0,
-        1,
-      );
+   
+      // Защита звука от кратковременной потери контакта.
+      if (maxSlideSpeed > 0.02) {
+        this._heldSlideSpeed = maxSlideSpeed;
+        this._heldSlideMaterial = dominantSlideMaterial;
+        this._heldSlideBody = dominantSlideBody;
+        this._slideContactGraceTimer = 0.09;
 
-      audioManager.updateBoxSlide(intensity);
+      } else if (
+        (this._slideContactGraceTimer || 0) > 0 &&
+        this.pushableObjects.some(
+          (obj) => obj.body === this._heldSlideBody
+        )
+      ) {
+        this._slideContactGraceTimer = Math.max(
+          0,
+          this._slideContactGraceTimer - dt
+        );
+
+        maxSlideSpeed = this._heldSlideSpeed || 0;
+        dominantSlideMaterial = this._heldSlideMaterial;
+        dominantSlideBody = this._heldSlideBody;
+
+      } else {
+        this._heldSlideSpeed = 0;
+        this._heldSlideMaterial = null;
+        this._heldSlideBody = null;
+        this._slideContactGraceTimer = 0;
+      }
+
+
+      const minSlipSpeed = 0.02;
+      const effectiveSpeed = Math.max(0, maxSlideSpeed - minSlipSpeed);
+
+      // Растягиваем шкалу: теперь интенсивность плавно растёт вплоть до скорости 12-14
+      const intensity = 1 - Math.exp(-effectiveSpeed / 5.5);
+
+      audioManager.updateBoxSlide(intensity, dominantSlideMaterial, dominantSlideBody);
     }
   }
 
   // ==========================================
-// ROOM 1 — ЕДИНАЯ СЕТКА ДЕКОРАТИВНЫХ ШВОВ
-// ==========================================
+  // ROOM 1 — ЕДИНАЯ СЕТКА ДЕКОРАТИВНЫХ ШВОВ
+  // ==========================================
 
-buildRoom1WallSeams(openings = []) {
-  const floorY = this.floorY;
-  const ceilingY = this.ceilingY;
+  buildRoom1WallSeams(openings = []) {
+    const floorY = this.floorY;
+    const ceilingY = this.ceilingY;
 
-  const seamMaterial = new THREE.MeshStandardMaterial({
-    color: 0x899196,
-    roughness: 0.65,
-    metalness: 0.12,
-    side: THREE.DoubleSide,
-  });
+    const seamMaterial = new THREE.MeshStandardMaterial({
+      color: 0x899196,
+      roughness: 0.65,
+      metalness: 0.12,
+      side: THREE.DoubleSide,
+    });
 
-  const seamWidth = 0.045;
+    const seamWidth = 0.045;
 
-  // Создаём вертикальный отрезок шва.
-  const addSeam = (wall, along, bottomY, topY) => {
-    const height = topY - bottomY;
+    // Создаём вертикальный отрезок шва.
+    const addSeam = (wall, along, bottomY, topY) => {
+      const height = topY - bottomY;
 
-    if (height <= 0.01) return;
+      if (height <= 0.01) return;
 
-    const seam = new THREE.Mesh(
-      new THREE.PlaneGeometry(seamWidth, height),
-      seamMaterial,
-    );
+      const seam = new THREE.Mesh(
+        new THREE.PlaneGeometry(seamWidth, height),
+        seamMaterial,
+      );
 
-    const centerY = (bottomY + topY) / 2;
+      const centerY = (bottomY + topY) / 2;
 
-    switch (wall) {
-      case "left":
-        seam.position.set(-14.975, centerY, along);
-        seam.rotation.y = Math.PI / 2;
-        break;
+      switch (wall) {
+        case "left":
+          seam.position.set(-14.975, centerY, along);
+          seam.rotation.y = Math.PI / 2;
+          break;
 
-      case "right":
-        seam.position.set(14.975, centerY, along);
-        seam.rotation.y = -Math.PI / 2;
-        break;
+        case "right":
+          seam.position.set(14.975, centerY, along);
+          seam.rotation.y = -Math.PI / 2;
+          break;
 
-      case "back":
-        seam.position.set(along, centerY, 44.975);
-        seam.rotation.y = Math.PI;
-        break;
+        case "back":
+          seam.position.set(along, centerY, 44.975);
+          seam.rotation.y = Math.PI;
+          break;
 
-      case "front":
-        seam.position.set(along, centerY, 15.025);
-        break;
+        case "front":
+          seam.position.set(along, centerY, 15.025);
+          break;
+      }
+
+      seam.name = "Room1_WallSeam";
+      seam.castShadow = false;
+      seam.receiveShadow = false;
+      seam.userData.skipWallMaterialUpdate = true;
+
+      this.registerMesh(seam);
+    };
+
+    // Четыре стены с одинаковым шагом сетки.
+    const walls = [
+      { name: "left", from: 15, to: 45 },
+      { name: "right", from: 15, to: 45 },
+      { name: "back", from: -15, to: 15 },
+      { name: "front", from: -15, to: 15 },
+    ];
+
+    for (const wall of walls) {
+      // Не создаём швы на углах —
+      // угловые стыки добавим отдельно.
+      for (let along = wall.from + 5; along < wall.to; along += 5) {
+        // Сначала линия занимает всю высоту стены.
+        let segments = [[floorY, ceilingY]];
+
+        // Вырезаем из линии участки проёмов.
+        for (const opening of openings) {
+          if (opening.wall !== wall.name) continue;
+
+          const minAlong = opening.along - opening.width / 2;
+
+          const maxAlong = opening.along + opening.width / 2;
+
+          if (
+            along + seamWidth / 2 <= minAlong ||
+            along - seamWidth / 2 >= maxAlong
+          ) {
+            continue;
+          }
+
+          const nextSegments = [];
+
+          for (const [bottom, top] of segments) {
+            // Часть ниже проёма.
+            if (bottom < opening.bottomY) {
+              nextSegments.push([bottom, Math.min(top, opening.bottomY)]);
+            }
+
+            // Часть выше проёма.
+            if (top > opening.topY) {
+              nextSegments.push([Math.max(bottom, opening.topY), top]);
+            }
+          }
+
+          segments = nextSegments;
+        }
+
+        // Создаём только оставшиеся отрезки.
+        for (const [bottom, top] of segments) {
+          addSeam(wall.name, along, bottom, top);
+        }
+      }
     }
 
-    seam.name = "Room1_WallSeam";
-    seam.castShadow = false;
-    seam.receiveShadow = false;
-    seam.userData.skipWallMaterialUpdate = true;
+    // ==========================================
+    // ROOM 1 — УГЛОВЫЕ ШВЫ
+    // ПЛОСКИЕ, КАК ОБЫЧНЫЕ ШВЫ СТЕН
+    // ==========================================
 
-    this.registerMesh(seam);
-  };
+    const cornerInset = 0.045;
 
-  // Четыре стены с одинаковым шагом сетки.
-  const walls = [
-    { name: "left", from: 15, to: 45 },
-    { name: "right", from: 15, to: 45 },
-    { name: "back", from: -15, to: 15 },
-    { name: "front", from: -15, to: 15 },
-  ];
+    const cornerSeams = [
+      { x: -15 + cornerInset, z: 15.025, rotation: 0 },
+      { x: 15 - cornerInset, z: 15.025, rotation: 0 },
 
-  for (const wall of walls) {
-    // Не создаём швы на углах —
-    // угловые стыки добавим отдельно.
-    for (
-      let along = wall.from + 5;
-      along < wall.to;
-      along += 5
-    ) {
-      // Сначала линия занимает всю высоту стены.
-      let segments = [[floorY, ceilingY]];
+      { x: -15 + cornerInset, z: 44.975, rotation: Math.PI },
+      { x: 15 - cornerInset, z: 44.975, rotation: Math.PI },
+    ];
 
-      // Вырезаем из линии участки проёмов.
-      for (const opening of openings) {
-        if (opening.wall !== wall.name) continue;
+    for (const corner of cornerSeams) {
+      const seam = new THREE.Mesh(
+        new THREE.PlaneGeometry(seamWidth, ceilingY - floorY),
+        seamMaterial,
+      );
 
-        const minAlong =
-          opening.along - opening.width / 2;
+      seam.position.set(corner.x, (floorY + ceilingY) / 2, corner.z);
 
-        const maxAlong =
-          opening.along + opening.width / 2;
+      seam.rotation.y = corner.rotation;
 
-        if (
-          along + seamWidth / 2 <= minAlong ||
-          along - seamWidth / 2 >= maxAlong
-        ) {
-          continue;
-        }
+      seam.name = "Room1_CornerSeam";
 
-        const nextSegments = [];
+      seam.castShadow = false;
+      seam.receiveShadow = false;
+      seam.userData.skipWallMaterialUpdate = true;
 
-        for (const [bottom, top] of segments) {
-          // Часть ниже проёма.
-          if (bottom < opening.bottomY) {
-            nextSegments.push([
-              bottom,
-              Math.min(top, opening.bottomY),
-            ]);
-          }
-
-          // Часть выше проёма.
-          if (top > opening.topY) {
-            nextSegments.push([
-              Math.max(bottom, opening.topY),
-              top,
-            ]);
-          }
-        }
-
-        segments = nextSegments;
-      }
-
-      // Создаём только оставшиеся отрезки.
-      for (const [bottom, top] of segments) {
-        addSeam(wall.name, along, bottom, top);
-      }
+      this.registerMesh(seam);
     }
   }
-
-// ==========================================
-// ROOM 1 — УГЛОВЫЕ ШВЫ
-// ПЛОСКИЕ, КАК ОБЫЧНЫЕ ШВЫ СТЕН
-// ==========================================
-
-const cornerInset = 0.045;
-
-const cornerSeams = [
-  { x: -15 + cornerInset, z: 15.025, rotation: 0 },
-  { x:  15 - cornerInset, z: 15.025, rotation: 0 },
-
-  { x: -15 + cornerInset, z: 44.975, rotation: Math.PI },
-  { x:  15 - cornerInset, z: 44.975, rotation: Math.PI },
-];
-
-for (const corner of cornerSeams) {
-  const seam = new THREE.Mesh(
-    new THREE.PlaneGeometry(
-      seamWidth,
-      ceilingY - floorY,
-    ),
-    seamMaterial,
-  );
-
-  seam.position.set(
-    corner.x,
-    (floorY + ceilingY) / 2,
-    corner.z,
-  );
-
-  seam.rotation.y = corner.rotation;
-
-  seam.name = "Room1_CornerSeam";
-
-  seam.castShadow = false;
-  seam.receiveShadow = false;
-  seam.userData.skipWallMaterialUpdate = true;
-
-  this.registerMesh(seam);
-}
-}
 
   // --- ЭТАПЫ СТРОИТЕЛЬСТВА ---
 
@@ -1566,7 +1714,12 @@ for (const corner of cornerSeams) {
 
     // Остаток стены после последнего проёма
     if (endAlong > cursor) {
-      placeSegment(endAlong - cursor, wallH, (cursor + endAlong) / 2, wallCenterY);
+      placeSegment(
+        endAlong - cursor,
+        wallH,
+        (cursor + endAlong) / 2,
+        wallCenterY,
+      );
     }
   }
 
@@ -1597,10 +1750,10 @@ for (const corner of cornerSeams) {
       new THREE.Vector3(Math.PI / 2, 0, 0),
     );
 
-   const shelvesCfg = this.getRoom1Stage3ShelvesConfig();
+    const shelvesCfg = this.getRoom1Stage3ShelvesConfig();
 
     const shelfOpenings = shelvesCfg.map((cfg) => {
-      const centerY = cfg.topY + cfg.nicheHeight / 2 - 0.80;
+      const centerY = cfg.topY + cfg.nicheHeight / 2 - 0.8;
       return {
         wall: cfg.wall,
         along: cfg.along,
@@ -1661,7 +1814,7 @@ for (const corner of cornerSeams) {
       elevatorRole: "exit",
     });
 
- // Создаём все 5 стеклянных ниш с подсветкой и кронштейнами
+    // Создаём все 5 стеклянных ниш с подсветкой и кронштейнами
     for (const cfg of shelvesCfg) {
       this.createRoom1ShelfWallModule({
         id: cfg.id,
@@ -1681,7 +1834,7 @@ for (const corner of cornerSeams) {
     this.buildRoom1TutorialStep(1);
   }
 
- createRoom1ShelfWallModule({
+  createRoom1ShelfWallModule({
     id = null,
     wall,
     along,
@@ -1702,21 +1855,19 @@ for (const corner of cornerSeams) {
     const recessDepth = 2.0;
 
     // Цвет почти как у стен Room 1.
-const backMaterial =
-  new THREE.MeshStandardMaterial({
-    color: 0xe4e7e9,
-    roughness: 0.48,
-    metalness: 0.06,
-  });
+    const backMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe4e7e9,
+      roughness: 0.48,
+      metalness: 0.06,
+    });
 
     // Боковины чуть темнее,
     // чтобы глубина хорошо читалась.
-const sideMaterial =
-  new THREE.MeshStandardMaterial({
-    color: 0xd6dadd,
-    roughness: 0.52,
-    metalness: 0.06,
-  });
+    const sideMaterial = new THREE.MeshStandardMaterial({
+      color: 0xd6dadd,
+      roughness: 0.52,
+      metalness: 0.06,
+    });
 
     // ==========================================
     // ЗАДНЯЯ СТЕНКА НИШИ
@@ -1774,137 +1925,99 @@ const sideMaterial =
     root.add(recessTop, recessBottom, recessLeft, recessRight);
 
     // ==========================================
-// ВНУТРЕННЯЯ ДЕКОРАТИВНАЯ ПОДСВЕТКА НИШИ
-// БЕЗ ДОПОЛНИТЕЛЬНЫХ ИСТОЧНИКОВ СВЕТА
-// ==========================================
+    // ВНУТРЕННЯЯ ДЕКОРАТИВНАЯ ПОДСВЕТКА НИШИ
+    // БЕЗ ДОПОЛНИТЕЛЬНЫХ ИСТОЧНИКОВ СВЕТА
+    // ==========================================
 
-const lightStripMaterial =
-  new THREE.MeshStandardMaterial({
-    color: 0xf7fbff,
-    emissive: 0xf7fbff,
-    emissiveIntensity: 1.0,
-    roughness: 0.28,
-    metalness: 0.0,
-    toneMapped: false,
-  });
+    const lightStripMaterial = new THREE.MeshStandardMaterial({
+      color: 0xf7fbff,
+      emissive: 0xf7fbff,
+      emissiveIntensity: 1.0,
+      roughness: 0.28,
+      metalness: 0.0,
+      toneMapped: false,
+    });
 
-// Размеры тонких вертикальных световых полос.
-const stripWidth = 0.045;
-const stripHeight = height - 0.82;
-const stripDepth = 0.03;
+    // Размеры тонких вертикальных световых полос.
+    const stripWidth = 0.045;
+    const stripHeight = height - 0.82;
+    const stripDepth = 0.03;
 
-// Полосы ставим чуть внутри проёма,
-// чтобы они не сливались с рамкой.
-const stripInsetX = width / 2 - 0.30;
-const stripY = 0.02;
-const stripZ = -0.10;
+    // Полосы ставим чуть внутри проёма,
+    // чтобы они не сливались с рамкой.
+    const stripInsetX = width / 2 - 0.3;
+    const stripY = 0.02;
+    const stripZ = -0.1;
 
-const leftLightStrip =
-  new THREE.Mesh(
-    new THREE.BoxGeometry(
-      stripWidth,
-      stripHeight,
-      stripDepth,
-    ),
-    lightStripMaterial,
-  );
+    const leftLightStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(stripWidth, stripHeight, stripDepth),
+      lightStripMaterial,
+    );
 
-leftLightStrip.position.set(
-  -stripInsetX,
-  stripY,
-  stripZ,
-);
+    leftLightStrip.position.set(-stripInsetX, stripY, stripZ);
 
-leftLightStrip.name =
-  "Room1_ShelfModule_LeftLightStrip";
+    leftLightStrip.name = "Room1_ShelfModule_LeftLightStrip";
 
-const rightLightStrip =
-  leftLightStrip.clone();
+    const rightLightStrip = leftLightStrip.clone();
 
-rightLightStrip.position.set(
-  stripInsetX,
-  stripY,
-  stripZ,
-);
+    rightLightStrip.position.set(stripInsetX, stripY, stripZ);
 
-rightLightStrip.name =
-  "Room1_ShelfModule_RightLightStrip";
+    rightLightStrip.name = "Room1_ShelfModule_RightLightStrip";
 
-// Верхняя горизонтальная полоса
-const topLightStrip =
-  new THREE.Mesh(
-    new THREE.BoxGeometry(
-      width - 0.82,
-      0.045,
-      0.03,
-    ),
-    lightStripMaterial,
-  );
+    // Верхняя горизонтальная полоса
+    const topLightStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(width - 0.82, 0.045, 0.03),
+      lightStripMaterial,
+    );
 
-topLightStrip.position.set(
-  0,
-  height / 2 - 0.30,
-  stripZ,
-);
+    topLightStrip.position.set(0, height / 2 - 0.3, stripZ);
 
-topLightStrip.name =
-  "Room1_ShelfModule_TopLightStrip";
+    topLightStrip.name = "Room1_ShelfModule_TopLightStrip";
 
-root.add(
-  leftLightStrip,
-  rightLightStrip,
-  topLightStrip,
-);
+    root.add(leftLightStrip, rightLightStrip, topLightStrip);
 
-// ==========================================
-// МЯГКАЯ ЗЕЛЁНАЯ ПОДСВЕТКА НИШИ
-// РЕАЛЬНЫЕ ИСТОЧНИКИ СВЕТА, НО БЕЗ ТЕНЕЙ
-// ==========================================
+    // ==========================================
+    // МЯГКАЯ ЗЕЛЁНАЯ ПОДСВЕТКА НИШИ
+    // РЕАЛЬНЫЕ ИСТОЧНИКИ СВЕТА, НО БЕЗ ТЕНЕЙ
+    // ==========================================
 
-const nicheGlowColor = 0x98ffb8;
+    const nicheGlowColor = 0x98ffb8;
 
-// Левый источник
-const leftNicheLight =
-  new THREE.PointLight(
-    nicheGlowColor,
-    0.38,
-    4.6,
-    1.15,
-  );
+    // Левый источник
+    const leftNicheLight = new THREE.PointLight(
+      nicheGlowColor,
+      0.38,
+      4.6,
+      1.15,
+    );
 
-leftNicheLight.position.set(
-  -width / 2 + 0.52,
-  0.20,
-  -recessDepth / 2 + 0.18,
-);
+    leftNicheLight.position.set(
+      -width / 2 + 0.52,
+      0.2,
+      -recessDepth / 2 + 0.18,
+    );
 
-leftNicheLight.castShadow = false;
-leftNicheLight.name =
-  "Room1_ShelfModule_LeftNicheLight";
+    leftNicheLight.castShadow = false;
+    leftNicheLight.name = "Room1_ShelfModule_LeftNicheLight";
 
-// Правый источник
-const rightNicheLight =
-  new THREE.PointLight(
-    nicheGlowColor,
-    0.38,
-    4.6,
-    1.15,
-  );
+    // Правый источник
+    const rightNicheLight = new THREE.PointLight(
+      nicheGlowColor,
+      0.38,
+      4.6,
+      1.15,
+    );
 
-rightNicheLight.position.set(
-  width / 2 - 0.52,
-  0.20,
-  -recessDepth / 2 + 0.18,
-);
+    rightNicheLight.position.set(
+      width / 2 - 0.52,
+      0.2,
+      -recessDepth / 2 + 0.18,
+    );
 
-rightNicheLight.castShadow = false;
-rightNicheLight.name =
-  "Room1_ShelfModule_RightNicheLight";
+    rightNicheLight.castShadow = false;
+    rightNicheLight.name = "Room1_ShelfModule_RightNicheLight";
 
-root.add(
-  leftNicheLight,
-  rightNicheLight,
-);
+    root.add(leftNicheLight, rightNicheLight);
 
     // ==========================================
     // ТОНКАЯ ТЁМНАЯ ОКАНТОВКА НА ФАСАДЕ
@@ -2031,23 +2144,21 @@ root.add(
     // БОКОВЫЕ ДЕРЖАТЕЛИ / НАПРАВЛЯЮЩИЕ ПОЛКИ
     // ==========================================
 
-  const holderBaseMaterial =
-  new THREE.MeshPhysicalMaterial({
-    color: 0xc7cfd4,
-    roughness: 0.18,
-    metalness: 0.62,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.20,
-  });
+    const holderBaseMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xc7cfd4,
+      roughness: 0.18,
+      metalness: 0.62,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.2,
+    });
 
-const holderRailMaterial =
-  new THREE.MeshPhysicalMaterial({
-    color: 0xe3e8eb,
-    roughness: 0.10,
-    metalness: 0.72,
-    clearcoat: 0.75,
-    clearcoatRoughness: 0.12,
-  });
+    const holderRailMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xe3e8eb,
+      roughness: 0.1,
+      metalness: 0.72,
+      clearcoat: 0.75,
+      clearcoatRoughness: 0.12,
+    });
 
     // Держатели располагаются ближе
     // к нижней части ниши.
@@ -2099,11 +2210,7 @@ const holderRailMaterial =
 
       holder.add(mount, rail, frontStop);
 
-holder.position.set(
-  side * holderX,
-  holderY,
-  0,
-);
+      holder.position.set(side * holderX, holderY, 0);
 
       return holder;
     };
@@ -2113,49 +2220,42 @@ holder.position.set(
 
     const rightHolder = createHolder(1);
 
-   // ==========================================
-// ЕДИНЫЙ МЕХАНИЗМ КРОНШТЕЙНОВ
-// ==========================================
+    // ==========================================
+    // ЕДИНЫЙ МЕХАНИЗМ КРОНШТЕЙНОВ
+    // ==========================================
 
-const holderAssembly = new THREE.Group();
+    const holderAssembly = new THREE.Group();
 
-holderAssembly.name =
-  "Room1_ShelfHolderAssembly";
+    holderAssembly.name = "Room1_ShelfHolderAssembly";
 
-holderAssembly.add(
-  leftHolder,
-  rightHolder,
-);
+    holderAssembly.add(leftHolder, rightHolder);
 
-// Вся конструкция выдвинута
-// в сторону полки.
-holderAssembly.position.z = 0.55;
+    // Вся конструкция выдвинута
+    // в сторону полки.
+    holderAssembly.position.z = 0.55;
 
-root.add(holderAssembly);
+    root.add(holderAssembly);
 
-// Сохраняем ссылку на подвижную
-// конструкцию кронштейнов.
-root.userData.holderAssembly =
-  holderAssembly;
+    // Сохраняем ссылку на подвижную
+    // конструкцию кронштейнов.
+    root.userData.holderAssembly = holderAssembly;
 
-// Запоминаем положение полностью
-// выдвинутого механизма.
-holderAssembly.userData.extendedZ =
-  holderAssembly.position.z;
+    // Запоминаем положение полностью
+    // выдвинутого механизма.
+    holderAssembly.userData.extendedZ = holderAssembly.position.z;
 
-// ==========================================
-// НАЧАЛЬНОЕ ПОЛОЖЕНИЕ МЕХАНИЗМА
-// ==========================================
+    // ==========================================
+    // НАЧАЛЬНОЕ ПОЛОЖЕНИЕ МЕХАНИЗМА
+    // ==========================================
 
-// Полный ход первой полки Stage 3:
-// глубина полки 3.8 + скрытый отступ 0.08.
-const holderHiddenTravel = shelfDepth + 0.08;
+    // Полный ход первой полки Stage 3:
+    // глубина полки 3.8 + скрытый отступ 0.08.
+    const holderHiddenTravel = shelfDepth + 0.08;
 
-// Сохраняем полностью выдвинутое положение,
-// но начинаем игру со спрятанным механизмом.
-holderAssembly.position.z =
-  holderAssembly.userData.extendedZ -
-  holderHiddenTravel;
+    // Сохраняем полностью выдвинутое положение,
+    // но начинаем игру со спрятанным механизмом.
+    holderAssembly.position.z =
+      holderAssembly.userData.extendedZ - holderHiddenTravel;
 
     // ==========================================
     // ЗАДНЯЯ ПОПЕРЕЧНАЯ ПЕРЕКЛАДИНА
@@ -2168,20 +2268,19 @@ holderAssembly.position.z =
 
     crossbar.position.set(0, holderY - 0.12, -recessDepth + 0.3);
 
- crossbar.name =
-  "Room1_ShelfModule_Crossbar";
+    crossbar.name = "Room1_ShelfModule_Crossbar";
 
-holderAssembly.add(crossbar);
+    holderAssembly.add(crossbar);
 
     // ==========================================
     // РАЗМЕЩЕНИЕ НА СТЕНЕ
     // ==========================================
 
-if (wall === "left") {
-      root.position.set(-14.89, topY + height / 2 - 0.80, along);
+    if (wall === "left") {
+      root.position.set(-14.89, topY + height / 2 - 0.8, along);
       root.rotation.y = Math.PI / 2;
     } else if (wall === "back") {
-      root.position.set(along, topY + height / 2 - 0.80, 44.89);
+      root.position.set(along, topY + height / 2 - 0.8, 44.89);
       root.rotation.y = Math.PI;
     } else {
       console.warn(`[ROOM 1] Unsupported shelf module wall: ${wall}`);
@@ -2244,7 +2343,7 @@ if (wall === "left") {
       this.room1TutorialBodies.length = 0;
     }
 
- this.room1TutorialMarkers = [];
+    this.room1TutorialMarkers = [];
     this.room1TutorialPlatforms = [];
 
     if (Array.isArray(this.room1TutorialStage3Shelves)) {
@@ -2259,7 +2358,6 @@ if (wall === "left") {
     this.room1TutorialStage4Zones = [];
     this.room1TutorialStage4Cubes = [];
     this.room1TutorialStage5Shelves = [];
-    
 
     this.room1TutorialStage4TestPlatform = null;
     this.room1TutorialStage4TestCube = null;
@@ -2328,40 +2426,128 @@ if (wall === "left") {
     width = 4.5,
     depth = 4.5,
     height = 1.6,
-
-    // Если true — платформа создаётся под полом
-    // и позже будет поднята анимацией.
     animated = false,
+    decorativeOnly = false,
   }) {
-    const material = this.sharedTileMaterial
-      ? this.sharedTileMaterial.clone()
-      : new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          roughness: 0.4,
-          metalness: 0.0,
-        });
+    // ==========================================
+    // МАТЕРИАЛЫ — В СТИЛЕ STAGE 5
+    // ==========================================
 
-    // Конечное положение центра платформы.
+    // Светлые боковины без текстуры
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xe9edf1,
+      roughness: 0.42,
+      metalness: 0.1,
+    });
+
+    // Серая металлическая рамка
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0xa7afb5,
+      map: shelfColorTex,
+      normalMap: shelfNormalTex,
+      roughnessMap: shelfRoughTex,
+      metalness: 0.32,
+      roughness: 0.46,
+      normalScale: new THREE.Vector2(0.3, 0.3),
+    });
+
+    // То же покрытие, что на полках Stage 5
+    const rubberMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: stage5RubberColorTex,
+      normalMap: stage5RubberNormalTex,
+      roughnessMap: stage5RubberRoughTex,
+      roughness: 0.78,
+      metalness: 0.02,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+    });
+
+    // ==========================================
+    // ПОЛОЖЕНИЯ
+    // ==========================================
+
     const targetY = this.floorY + height / 2;
 
-    // Насколько глубоко она спрятана перед появлением.
-    const riseDistance = 2.2;
+    // В начале верх корпуса совпадает с полом.
+    const riseDistance = height;
 
     const startY = animated ? targetY - riseDistance : targetY;
 
-    const mesh = new THREE.Mesh(
+    // ==========================================
+    // ВИЗУАЛЬНАЯ ГРУППА
+    // ==========================================
+
+    const mesh = new THREE.Group();
+    mesh.name = "Room1_TutorialStepPlatform";
+    mesh.position.set(x, startY, z);
+mesh.userData.stage4RubberMaterial = rubberMat;
+mesh.userData.stage4RimMaterial = rimMat;
+
+
+    const core = new THREE.Mesh(
       new THREE.BoxGeometry(width, height, depth),
-      material,
+      bodyMat,
     );
 
-    mesh.name = "Room1_TutorialStepPlatform";
+    core.castShadow = true;
+    core.receiveShadow = true;
+    core.userData.skipWallMaterialUpdate = true;
+    mesh.add(core);
 
-    mesh.position.set(x, startY, z);
+    const rimW = 0.24;
+    const rimH = 0.075;
+    const rubberH = 0.035;
+    const topLocalY = height / 2;
 
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
+    const addPart = (w, h, d, px, py, pz, mat) => {
+      const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
 
-    mesh.userData.skipWallMaterialUpdate = true;
+      part.position.set(px, py, pz);
+      part.castShadow = true;
+      part.receiveShadow = true;
+      part.userData.skipWallMaterialUpdate = true;
+
+      mesh.add(part);
+    };
+
+    // Покрытие внутри рамки
+    addPart(
+      width - rimW * 2,
+      rubberH,
+      depth - rimW * 2,
+      0,
+      topLocalY + rubberH / 2,
+      0,
+      rubberMat,
+    );
+
+    const rimY = topLocalY + rimH / 2;
+
+    // Передний и задний бортики
+    addPart(width, rimH, rimW, 0, rimY, -(depth / 2 - rimW / 2), rimMat);
+
+    addPart(width, rimH, rimW, 0, rimY, depth / 2 - rimW / 2, rimMat);
+
+    // Левый и правый бортики
+    addPart(
+      rimW,
+      rimH,
+      depth - rimW * 2,
+      -(width / 2 - rimW / 2),
+      rimY,
+      0,
+      rimMat,
+    );
+
+    addPart(
+      rimW,
+      rimH,
+      depth - rimW * 2,
+      width / 2 - rimW / 2,
+      rimY,
+      0,
+      rimMat,
+    );
 
     this.ensureRoom1TutorialGroup().add(mesh);
 
@@ -2369,53 +2555,53 @@ if (wall === "left") {
     // ФИЗИКА
     // ==========================================
 
-    const body = new CANNON.Body({
-      mass: 0,
-      material: this.matStandard,
-    });
+    // На Stage 1 достаточно визуальной вставки:
+    // обычный пол уже имеет свои коллизии.
+    let body = null;
 
-    body.addShape(
-      new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)),
-    );
+    if (!decorativeOnly) {
+      body = new CANNON.Body({
+        mass: 0,
+        material: this.matStandard,
+      });
 
-    body.position.set(x, startY, z);
+      body.addShape(
+        new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)),
+      );
 
-    this.world.addBody(body);
+      body.position.set(x, startY, z);
 
-    this.room1TutorialBodies.push(body);
-
-    // Верхняя поверхность платформы:
-    // начальная и конечная.
-    const startTopY = startY + height / 2;
-
-    const targetTopY = targetY + height / 2;
+ this.world.addBody(body);
+      body.userData = {
+        surfaceMaterial: "ceramic",
+        topSurfaceMaterial: "rubber",
+      };
+      this.room1TutorialBodies.push(body);
+    }
 
     const platform = {
       mesh,
       body,
 
-      // Старые поля пока оставляем.
       startY,
       targetY,
 
-      startTopY,
-      targetTopY,
+      startTopY: startY + height / 2,
+      targetTopY: targetY + height / 2,
 
-      // Универсальные координаты.
-      // Они пригодятся и вертикальным ступеням,
-      // и горизонтально выезжающим полкам.
       startPosition: new THREE.Vector3(x, startY, z),
-
       targetPosition: new THREE.Vector3(x, targetY, z),
 
       topOffsetY: height / 2,
 
       marker: null,
-
       kind: "floorStep",
     };
 
-    this.room1TutorialPlatforms.push(platform);
+    // Декоративные вставки не участвуют в анимации.
+    if (!decorativeOnly) {
+      this.room1TutorialPlatforms.push(platform);
+    }
 
     return platform;
   }
@@ -2444,21 +2630,14 @@ if (wall === "left") {
     return goal;
   }
 
-setRoom1TutorialPlatformProgress(platform, progress) {
+  setRoom1TutorialPlatformProgress(platform, progress) {
     if (!platform?.mesh || !platform?.body) {
       return;
     }
 
     const rawT = THREE.MathUtils.clamp(progress, 0, 1);
     const t =
-      platform.kind === "stage5Shelf"
-        ? 1 - Math.pow(1 - rawT, 3)
-        : rawT;
-
-    if (platform.edgeGlowMaterial) {
-      const glowFactor = THREE.MathUtils.clamp(rawT * 3, 0, 1);
-      platform.edgeGlowMaterial.emissiveIntensity = 1.75 * glowFactor;
-    }
+      platform.kind === "stage5Shelf" ? 1 - Math.pow(1 - rawT, 3) : rawT;
 
     const position = new THREE.Vector3().lerpVectors(
       platform.startPosition,
@@ -2470,31 +2649,27 @@ setRoom1TutorialPlatformProgress(platform, progress) {
     platform.mesh.position.copy(position);
 
     // ==========================================
-// СИНХРОННОЕ ДВИЖЕНИЕ КРОНШТЕЙНОВ
-// ==========================================
+    // СИНХРОННОЕ ДВИЖЕНИЕ КРОНШТЕЙНОВ
+    // ==========================================
 
-// ==========================================
-// ПОЛКА И КРОНШТЕЙНЫ ДВИГАЮТСЯ ВМЕСТЕ
-// ==========================================
+    // ==========================================
+    // ПОЛКА И КРОНШТЕЙНЫ ДВИГАЮТСЯ ВМЕСТЕ
+    // ==========================================
 
-if (platform.holderAssembly) {
-  const assembly = platform.holderAssembly;
+    if (platform.holderAssembly) {
+      const assembly = platform.holderAssembly;
 
-  // Реальное расстояние выдвижения полки.
-  const travelDistance =
-    platform.startPosition.distanceTo(
-      platform.targetPosition,
-    );
+      // Реальное расстояние выдвижения полки.
+      const travelDistance = platform.startPosition.distanceTo(
+        platform.targetPosition,
+      );
 
-  const extendedZ =
-    assembly.userData.extendedZ;
+      const extendedZ = assembly.userData.extendedZ;
 
-  // При t = 0 механизм полностью за стеной.
-  // При t = 1 механизм выдвинут вместе с полкой.
-  assembly.position.z =
-    extendedZ -
-    travelDistance * (1 - t);
-}
+      // При t = 0 механизм полностью за стеной.
+      // При t = 1 механизм выдвинут вместе с полкой.
+      assembly.position.z = extendedZ - travelDistance * (1 - t);
+    }
 
     // Физика.
     platform.body.position.set(position.x, position.y, position.z);
@@ -2513,7 +2688,7 @@ if (platform.holderAssembly) {
     }
   }
 
-createRoom1TutorialWallShelf({
+  createRoom1TutorialWallShelf({
     moduleId = null,
     wall,
     along = 30,
@@ -2541,8 +2716,7 @@ createRoom1TutorialWallShelf({
 
     // Вся поверхность является металлом.
     // Белая Metalness-карта дала бы ровно тот же результат.
-    ;
-material.metalness = 0.0
+    material.metalness = 0.0;
     // Roughness-карта сама определяет,
     // где металл матовее или глаже.
     material.roughness = 0.85;
@@ -2639,13 +2813,14 @@ material.metalness = 0.0
     body.position.set(startX, centerY, startZ);
 
     this.addBody(body);
-
+body.userData = { surfaceMaterial: "ceramic" };
     const shelf = {
       mesh,
       body,
 
       holderAssembly: moduleId
-        ? (this.room1Stage3Modules?.get(moduleId)?.userData.holderAssembly ?? null)
+        ? (this.room1Stage3Modules?.get(moduleId)?.userData.holderAssembly ??
+          null)
         : null,
 
       startPosition: new THREE.Vector3(startX, centerY, startZ),
@@ -2664,17 +2839,14 @@ material.metalness = 0.0
 
     this.room1TutorialStage3Shelves.push(shelf);
 
-// Сразу устанавливаем исходное положение
-// полки и её кронштейнов.
-this.setRoom1TutorialPlatformProgress(
-  shelf,
-  0,
-);
+    // Сразу устанавливаем исходное положение
+    // полки и её кронштейнов.
+    this.setRoom1TutorialPlatformProgress(shelf, 0);
 
-return shelf;
+    return shelf;
   }
 
-buildRoom1Stage3Shelves() {
+  buildRoom1Stage3Shelves() {
     this.room1TutorialStage3Shelves = [];
     this.room1TutorialStage3FinishShelf = null;
 
@@ -2856,124 +3028,119 @@ buildRoom1Stage3Shelves() {
     depth = 3.6,
     thickness = 0.65,
   }) {
-    const material = this.sharedTileMaterial
-      ? this.sharedTileMaterial.clone()
-      : new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          roughness: 0.4,
-          metalness: 0.0,
-        });
+    // ==========================================
+    // МАТЕРИАЛЫ
+    // ==========================================
 
-    material.color.setHex(0xffffff);
+    // Основной светлый корпус полки
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xe9edf1,
+      map: shelfColorTex,
+      normalMap: shelfNormalTex,
+      roughnessMap: shelfRoughTex,
+      metalness: 0.1,
+      roughness: 0.42,
+      normalScale: new THREE.Vector2(0.3, 0.3),
+    });
 
-    material.map = shelfColorTex;
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0xa7afb5,
+      map: shelfColorTex,
+      normalMap: shelfNormalTex,
+      roughnessMap: shelfRoughTex,
+      metalness: 0.32,
+      roughness: 0.46,
+      normalScale: new THREE.Vector2(0.3, 0.3),
+    });
 
-    material.normalMap = shelfNormalTex;
+    const rubberMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: stage5RubberColorTex,
+      normalMap: stage5RubberNormalTex,
+      roughnessMap: stage5RubberRoughTex,
+      roughness: 0.78,
+      metalness: 0.02,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+    });
 
-    material.roughnessMap = shelfRoughTex;
+    // ==========================================
+    // ПОЗИЦИИ
+    // ==========================================
 
-    // Вся поверхность является металлом.
-    // Белая Metalness-карта дала бы ровно тот же результат.
-    material.metalness = 0.0;
-
-    // Roughness-карта сама определяет,
-    // где металл матовее или глаже.
-    material.roughness = 0.85;
-
-    material.normalScale = new THREE.Vector2(0.35, 0.35);
-
-    material.needsUpdate = true;
-
-    // Дальняя стена Room 1 находится на z = 45.
-    // Полка выступает из неё внутрь комнаты.
     const hiddenInset = 0.08;
-
     const startZ = 45 + depth / 2 + hiddenInset;
-
     const targetZ = 45 - depth / 2;
-
     const centerY = topY - thickness / 2;
+
+    // ==========================================
+    // ОСНОВНОЙ КОРПУС
+    // ==========================================
 
     const mesh = new THREE.Mesh(
       new RoundedBoxGeometry(width, thickness, depth, 2, 0.07),
-      material,
+      bodyMat,
     );
 
     mesh.name = `Room1_Stage5Shelf_${name}`;
-
     mesh.position.set(x, centerY, startZ);
-
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-
     mesh.userData.skipWallMaterialUpdate = true;
 
     // ==========================================
-    // СВЕТЯЩИЙСЯ КОНТУР ПО РЁБРАМ ПОЛКИ
+    // ДЕТАЛИ ВЕРХНЕЙ ЧАСТИ
     // ==========================================
 
-  const edgeGlowMaterial = new THREE.MeshStandardMaterial({
-  color: 0xffffff,
-  emissive: 0xffffff,
-  emissiveIntensity: 0.0,
-  roughness: 0.25,
-  metalness: 0.0,
-  toneMapped: false,
-});
+    const rimW = 0.24; // ширина бортика
+    const rimH = 0.075; // высота бортика
+    const rubberH = 0.035; // толщина резины
+    const topLocalY = thickness / 2;
 
-const stripSize = 0.032;
-const inset = 0.005;
-    const hx = width / 2 - inset;
-    const hy = thickness / 2 - inset;
-    const hz = depth / 2 - inset;
-
-    const addEdgeStrip = (sx, sy, sz, px, py, pz) => {
-      const strip = new THREE.Mesh(
-        new THREE.BoxGeometry(sx, sy, sz),
-        edgeGlowMaterial,
-      );
-      strip.position.set(px, py, pz);
-      strip.userData.skipWallMaterialUpdate = true;
-      mesh.add(strip);
+    const addPart = (w, h, d, px, py, pz, mat) => {
+      const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      part.position.set(px, py, pz);
+      part.castShadow = true;
+      part.receiveShadow = true;
+      part.userData.skipWallMaterialUpdate = true;
+      mesh.add(part);
+      return part;
     };
 
-// 2 передних ребра вдоль X (верхнее и нижнее, без края у стены)
-    for (const ySign of [-1, 1]) {
-      addEdgeStrip(
-        width - inset * 2,
-        stripSize,
-        stripSize,
-        0,
-        ySign * hy,
-        -hz,
-      );
-    }
+    // Верхний прорезиненный коврик
+    addPart(
+      width - rimW * 2,
+      rubberH,
+      depth - rimW * 2,
+      0,
+      topLocalY + rubberH / 2,
+      0,
+      rubberMat,
+    );
 
-    // 4 ребра вдоль Z (боковые глубина)
-    for (const xSign of [-1, 1]) {
-      for (const ySign of [-1, 1]) {
-        addEdgeStrip(
-          stripSize,
-          stripSize,
-          depth - inset * 2,
-          xSign * hx,
-          ySign * hy,
-          0,
-        );
-      }
-    }
+    // Передний/задний бортик
+    const rimY = topLocalY + rimH / 2;
+    addPart(width, rimH, rimW, 0, rimY, -(depth / 2 - rimW / 2), rimMat);
+    addPart(width, rimH, rimW, 0, rimY, depth / 2 - rimW / 2, rimMat);
 
-    // 2 передних вертикальных ребра по углам
-    for (const xSign of [-1, 1]) {
-      addEdgeStrip(
-        stripSize,
-        thickness - inset * 2,
-        stripSize,
-        xSign * hx,
-        0,
-        -hz,
-      );
-    }
+    // Левый/правый бортик
+    addPart(
+      rimW,
+      rimH,
+      depth - rimW * 2,
+      -(width / 2 - rimW / 2),
+      rimY,
+      0,
+      rimMat,
+    );
+    addPart(
+      rimW,
+      rimH,
+      depth - rimW * 2,
+      width / 2 - rimW / 2,
+      rimY,
+      0,
+      rimMat,
+    );
 
     this.ensureRoom1TutorialGroup().add(mesh);
 
@@ -2992,18 +3159,19 @@ const inset = 0.005;
 
     body.position.set(x, centerY, startZ);
 
-    this.world.addBody(body);
-
+this.world.addBody(body);
+    body.userData = {
+      surfaceMaterial: "ceramic",
+      topSurfaceMaterial: "rubber",
+    };
     this.room1TutorialBodies.push(body);
 
     const shelf = {
       name,
       mesh,
       body,
-      edgeGlowMaterial,
 
       startPosition: new THREE.Vector3(x, centerY, startZ),
-
       targetPosition: new THREE.Vector3(x, centerY, targetZ),
 
       topOffsetY: thickness / 2,
@@ -3012,6 +3180,7 @@ const inset = 0.005;
 
       kind: "stage5Shelf",
     };
+
     this.room1TutorialStage5Shelves.push(shelf);
 
     return shelf;
@@ -3141,35 +3310,38 @@ const inset = 0.005;
     cubeId = "blue",
     cubeColor = 0x6f98d8,
   } = {}) {
-    const zoneSize = 4.2;
+    const zoneSize = 4.5;
     const cubeSize = 3.5;
 
-    const borderWidth = 4.0;
+   
+    // ==========================================
+    // STAGE 4 — ЦЕНТРЫ ПОСТОЯННЫХ ПЛАТФОРМ
+    // ==========================================
 
-    const innerRightX = 15 - borderWidth;
-
-    const innerBackZ = 45 - borderWidth;
-
-    const innerLeftX = -15 + borderWidth;
-
-    const innerFrontZ = 15 + borderWidth;
+    // Совпадают с corners в buildRoom1TutorialStep().
+    const frontZ = 21.25;
+    const backZ = 38.75;
+    const leftX = -8.75;
+    const rightX = 8.75;
 
     let x;
     let z;
 
     if (corner === "backRight") {
-      x = innerRightX - zoneSize / 2;
-      z = innerBackZ - zoneSize / 2;
+      x = rightX;
+      z = backZ;
     } else if (corner === "backLeft") {
-      x = innerLeftX + zoneSize / 2;
-      z = innerBackZ - zoneSize / 2;
+      x = leftX;
+      z = backZ;
     } else if (corner === "frontRight") {
-      x = innerRightX - zoneSize / 2;
-      z = innerFrontZ + zoneSize / 2;
+      x = rightX;
+      z = frontZ;
     } else {
-      x = innerLeftX + zoneSize / 2;
-      z = innerFrontZ + zoneSize / 2;
+      x = leftX;
+      z = frontZ;
     }
+
+
 
     // ==========================================
     // КРАСНАЯ ЦВЕТНАЯ ЗОНА
@@ -3197,6 +3369,7 @@ const inset = 0.005;
     );
 
     zoneMesh.name = "Room1_Stage4TestZone_Red";
+    zoneMesh.visible = false;
 
     zoneMesh.rotation.x = -Math.PI / 2;
 
@@ -3208,16 +3381,40 @@ const inset = 0.005;
 
     this.ensureRoom1TutorialGroup().add(zoneMesh);
 
-    const zone = {
-      id: zoneId,
+  
+const floorInset = this.currentRoomGroup.children.find(
+  (child) =>
+    child.userData.isRoom1FloorInset &&
+    Math.abs(child.position.x - x) < 0.01 &&
+    Math.abs(child.position.z - z) < 0.01,
+);
 
-      mesh: zoneMesh,
-      material: zoneMaterial,
 
-      size: zoneSize,
+const zone = {
+  id: zoneId,
 
-      occupiedByCorrectCube: false,
-    };
+  mesh: zoneMesh,
+  material: zoneMaterial,
+
+  rubberMaterial:
+    floorInset?.userData.stage4RubberMaterial || null,
+
+  rimMaterial:
+    floorInset?.userData.stage4RimMaterial || null,
+
+  targetColor: new THREE.Color(zoneColor),
+
+  size: zoneSize,
+
+  occupiedByCorrectCube: false,
+
+  // Состояние визуального подтверждения
+  insideSince: null,
+  confirmedAt: null,
+  activationProgress: 0,
+};
+
+
 
     this.room1TutorialStage4TestPlatform = zone;
 
@@ -3323,12 +3520,13 @@ const inset = 0.005;
     this.ensureRoom1TutorialGroup();
     this.clearRoom1TutorialContent();
 
-  // Четыре угла обучающей зоны.
+    // Четыре угла обучающей зоны.
+
     const corners = [
-      { x: -9.25, z: 20.75 },
-      { x: 9.25, z: 20.75 },
-      { x: -9.25, z: 39.25 },
-      { x: 9.25, z: 39.25 },
+      { x: -8.75, z: 21.25 },
+      { x: 8.75, z: 21.25 },
+      { x: -8.75, z: 38.75 },
+      { x: 8.75, z: 38.75 },
     ];
 
     // ==========================================
@@ -3338,6 +3536,51 @@ const inset = 0.005;
 
     if (step === 1) {
       for (const corner of corners) {
+        // Площадка уже видна на первом этапе,
+        // но пока находится вровень с полом.
+
+        const existingInset = this.currentRoomGroup.children.find(
+          (child) =>
+            child.userData.isRoom1FloorInset &&
+            Math.abs(child.position.x - corner.x) < 0.01 &&
+            Math.abs(child.position.z - corner.z) < 0.01,
+        );
+
+        if (existingInset) {
+          existingInset.visible = true;
+        } else {
+          const inset = this.createRoom1TutorialStepPlatform({
+            x: corner.x,
+            z: corner.z,
+            width: 4.5,
+            depth: 4.5,
+            height: 1.6,
+            animated: true,
+            decorativeOnly: true,
+          });
+
+          inset.mesh.userData.isRoom1FloorInset = true;
+
+          // Переносим из временной группы
+          // в постоянную группу комнаты.
+          this.currentRoomGroup.add(inset.mesh);
+
+       const insetBody = new CANNON.Body({
+            mass: 0,
+            material: this.matStandard,
+          });
+          insetBody.addShape(
+            new CANNON.Box(new CANNON.Vec3(4.5 / 2, 1.6 / 2, 4.5 / 2)),
+          );
+          insetBody.position.set(corner.x, inset.startY + 0.02, corner.z);
+          insetBody.userData = {
+            surfaceMaterial: "ceramic",
+            topSurfaceMaterial: "rubber",
+          };
+          this.addBody(insetBody);
+          this.room1Stage1InsetBodies.push(insetBody);
+        }
+
         const marker = this.createRoom1TutorialMarker({
           x: corner.x,
           z: corner.z,
@@ -3354,6 +3597,19 @@ const inset = 0.005;
     // Те же 4 маркера, но уже на ступеньках.
     // ==========================================
     else if (step === 2) {
+      if (this.room1Stage1InsetBodies) {
+        this.room1Stage1InsetBodies.forEach((b) => {
+          b.position.y = this.floorY - 5;
+        });
+      }
+      // Постоянные площадки временно скрываем.
+      // Их место занимают поднимающиеся ступени.
+      for (const child of this.currentRoomGroup.children) {
+        if (child.userData.isRoom1FloorInset) {
+          child.visible = false;
+        }
+      }
+
       for (const corner of corners) {
         const platform = this.createRoom1TutorialStepPlatform({
           x: corner.x,
@@ -3395,6 +3651,14 @@ const inset = 0.005;
     // МАРШРУТ ПО ВЫДВИЖНЫМ ПОЛКАМ
     // ==========================================
     else if (step === 3) {
+      // Ступени Stage 2 опустились.
+      // Снова показываем постоянные площадки в полу.
+      for (const child of this.currentRoomGroup.children) {
+        if (child.userData.isRoom1FloorInset) {
+          child.visible = true;
+        }
+      }
+
       // ==========================================
       // ЭТАП 3
       // ПОСЛЕДОВАТЕЛЬНАЯ ЛЕСТНИЦА ПО ПЕРИМЕТРУ
@@ -3526,65 +3790,160 @@ const inset = 0.005;
     this.room1TutorialGoal = goal;
   }
 
-  setRoom1TutorialStage4TestPlatformProgress(progress) {
-    const t = THREE.MathUtils.clamp(progress, 0, 1);
 
-    const zones = this.room1TutorialStage4Zones || [];
+setRoom1TutorialStage4TestPlatformProgress(progress) {
+  const t = THREE.MathUtils.clamp(progress, 0, 1);
 
-    for (const zone of zones) {
-      if (!zone?.material) continue;
+  const zones = this.room1TutorialStage4Zones || [];
 
-      zone.material.opacity = THREE.MathUtils.lerp(0.0, 0.78, t);
-    }
-  }
-
-  updateRoom1TutorialStage4Zones() {
-    const zones = this.room1TutorialStage4Zones || [];
-
-    const cubes = this.room1TutorialStage4Cubes || [];
-
-    for (const zone of zones) {
-      if (!zone?.mesh || !zone?.material) {
-        continue;
-      }
-
-      const matchingCube = cubes.find(
-        (cube) => cube?.id === zone.id && cube?.body,
+  for (const zone of zones) {
+    zone.activationProgress = t;
+    // Сохраняем прежнее состояние логической зоны.
+    if (zone.material) {
+      zone.material.opacity = THREE.MathUtils.lerp(
+        0.0,
+        0.78,
+        t,
       );
-
-      let isCorrect = false;
-
-      if (matchingCube) {
-        const halfSize = (zone.size ?? 4.2) / 2;
-
-        const dx = matchingCube.body.position.x - zone.mesh.position.x;
-
-        const dz = matchingCube.body.position.z - zone.mesh.position.z;
-
-        isCorrect = Math.abs(dx) <= halfSize && Math.abs(dz) <= halfSize;
-      }
-
-      zone.occupiedByCorrectCube = isCorrect;
-
-      if (isCorrect) {
-        const pulse = 0.5 + Math.sin(performance.now() * 0.004) * 0.5;
-
-        zone.material.emissiveIntensity = 0.45 + pulse * 0.35;
-
-        zone.material.opacity = 0.88 + pulse * 0.08;
-
-        const scale = 1.0 + pulse * 0.035;
-
-        zone.mesh.scale.set(scale, scale, 1);
-      } else {
-        zone.material.emissiveIntensity = 0.08;
-
-        zone.material.opacity = 0.78;
-
-        zone.mesh.scale.set(1, 1, 1);
-      }
     }
+
+    const rubberMat = zone.rubberMaterial;
+    if (!rubberMat) continue;
+
+    // Окрашиваем сам материал, сохраняя его текстуру.
+    rubberMat.color.lerpColors(
+      new THREE.Color(0xffffff),
+      zone.targetColor,
+      t * 0.65,
+    );
+
+    // Лёгкое цветное свечение без отдельной плоскости.
+    rubberMat.emissive.copy(zone.targetColor);
+    rubberMat.emissiveIntensity = t * 0.06;
+
+    // Металлическая рамка затухает вместе с покрытием.
+    if (zone.rimMaterial) {
+      const rim = zone.rimMaterial;
+
+      rim.emissive.copy(zone.targetColor);
+
+      // Пока куб засчитан, остаётся слабое свечение.
+      // При завершении Stage 4 оно плавно уменьшается до нуля.
+      rim.emissiveIntensity =
+        t * (zone.occupiedByCorrectCube ? 0.07 : 0);
+    }
+
   }
+}
+
+
+
+updateRoom1TutorialStage4Zones() {
+  const zones = this.room1TutorialStage4Zones || [];
+  const cubes = this.room1TutorialStage4Cubes || [];
+  const now = performance.now();
+
+  for (const zone of zones) {
+    if (!zone?.mesh || !zone?.material) continue;
+
+    const matchingCube = cubes.find(
+      (cube) => cube?.id === zone.id && cube?.body,
+    );
+
+    let inside = false;
+
+    if (matchingCube) {
+      const halfSize = (zone.size ?? 4.5) / 2;
+
+      const dx =
+        matchingCube.body.position.x - zone.mesh.position.x;
+      const dz =
+        matchingCube.body.position.z - zone.mesh.position.z;
+
+      inside =
+        Math.abs(dx) <= halfSize &&
+        Math.abs(dz) <= halfSize;
+    }
+
+    // ==========================================
+    // ПОДТВЕРЖДЕНИЕ ЧЕРЕЗ 0.3 СЕКУНДЫ
+    // ==========================================
+
+    const wasConfirmed = zone.occupiedByCorrectCube;
+
+    if (inside) {
+      if (zone.insideSince === null) {
+        zone.insideSince = now;
+      }
+
+      const confirmed = now - zone.insideSince >= 300;
+
+      zone.occupiedByCorrectCube = confirmed;
+
+    
+// Новое подтверждение — вспышка и короткий звук.
+if (confirmed && !wasConfirmed) {
+  zone.confirmedAt = now;
+
+  audioManager.playStage4Confirm();
+}
+
+    } else {
+      zone.insideSince = null;
+      zone.confirmedAt = null;
+      zone.occupiedByCorrectCube = false;
+    }
+
+    const confirmed = zone.occupiedByCorrectCube;
+
+    // Вспышка длится 0.4 секунды.
+    const flash = zone.confirmedAt === null
+      ? 0
+      : Math.max(
+          0,
+          1 - (now - zone.confirmedAt) / 400,
+        );
+
+    // Учитываем включение и остывание Stage 4.
+    const active = zone.activationProgress ?? 0;
+
+    // ==========================================
+    // РЕЗИНОВОЕ ПОКРЫТИЕ
+    // ==========================================
+
+    if (zone.rubberMaterial) {
+      const rubber = zone.rubberMaterial;
+
+      rubber.emissive.copy(zone.targetColor);
+
+    rubber.emissiveIntensity = active * (
+  0.04 +
+  (confirmed ? 0.035 : 0) +
+  flash * 0.12
+);
+    }
+
+    // ==========================================
+    // МЕТАЛЛИЧЕСКАЯ РАМКА
+    // ==========================================
+
+    if (zone.rimMaterial) {
+      const rim = zone.rimMaterial;
+
+      rim.emissive.copy(zone.targetColor);
+
+    rim.emissiveIntensity = active * (
+  (confirmed ? 0.07 : 0) +
+  flash * 0.22
+);
+    }
+
+    // Старая плоскость остаётся невидимой.
+    // Используем её только для координат зоны.
+    zone.mesh.visible = false;
+  }
+}
+
 
   activateRoom1TutorialStage4TestCube() {
     const cubes = this.room1TutorialStage4Cubes || [];
@@ -3622,15 +3981,15 @@ const inset = 0.005;
 
     const dropMaterial = new CANNON.Material("room1Stage4DropCube");
 
- this.world.addContactMaterial(
-    new CANNON.ContactMaterial(dropMaterial, this.matStandard, {
-      friction: 0.01,
-      restitution: 0.65,
+    this.world.addContactMaterial(
+      new CANNON.ContactMaterial(dropMaterial, this.matStandard, {
+        friction: 0.01,
+        restitution: 0.65,
 
-      contactEquationStiffness: 1e7,
-      contactEquationRelaxation: 3,
-    }),
-  );
+        contactEquationStiffness: 1e7,
+        contactEquationRelaxation: 3,
+      }),
+    );
 
     // ==========================================
     // ФИЗИЧЕСКОЕ ТЕЛО КУБА
@@ -3701,92 +4060,24 @@ const inset = 0.005;
 
     body.userData.allowDropImpactSound = true;
 
-    body.addEventListener("collide", (event) => {
-      if (body.userData?.allowDropImpactSound !== true) {
-        return;
-      }
-      const otherBody = event.body;
-
-      const contact = event.contact;
-
-      if (!otherBody || !contact) {
-        return;
-      }
-
-      // ==========================================
-      // ЗВУК ТОЛЬКО ПРИ УДАРЕ О ПОВЕРХНОСТЬ СНИЗУ
-      // ==========================================
-      //
-      // Cannon хранит normal от bi к bj.
-      //
-      // Если куб = bi:
-      // пол находится ниже него,
-      // поэтому normal.y будет отрицательной.
-      //
-      // Если куб = bj:
-      // normal идёт от пола к кубу,
-      // поэтому normal.y будет положительной.
-
-      let isSurfaceBelowCube = false;
-
-      if (contact.bi === body) {
-        isSurfaceBelowCube = contact.ni.y < -0.65;
-      } else if (contact.bj === body) {
-        isSurfaceBelowCube = contact.ni.y > 0.65;
-      }
-
-      if (!isSurfaceBelowCube) {
-        return;
-      }
-
-      let impactSpeed = 0;
-
-      if (
-        event.contact &&
-        typeof event.contact.getImpactVelocityAlongNormal === "function"
-      ) {
-        impactSpeed = Math.abs(event.contact.getImpactVelocityAlongNormal());
-      } else {
-        impactSpeed = Math.abs(body.velocity.y);
-      }
-
-      // Слишком слабые касания
-      // не озвучиваем.
-      if (impactSpeed < 1.1) {
-        return;
-      }
-
-      const now = performance.now();
-
-      // Защита от дребезга:
-      // несколько collision-событий
-      // почти одновременно считаем
-      // одним ударом.
-      if (now - body.userData.lastCubeImpactSoundTime < 90) {
-        return;
-      }
-
-      body.userData.lastCubeImpactSoundTime = now;
-
-      audioManager?.playCubeImpact(impactSpeed);
-    });
+   this.attachCubeImpactSound(body, { objectMaterial: "rubber", pitchMultiplier: 1.0 });
 
     this.room1TutorialBodies.push(body);
 
     cube.body = body;
 
-this.pushableObjects.push({
-    mesh,
-    body,
-    disableEdgeSpinDamping: true,
-    slideResistance: 0,
-    impactTurnSensitivity: 0.4,
+    this.pushableObjects.push({
+      mesh,
+      body,
+      disableEdgeSpinDamping: true,
+      slideResistance: 0,
+      impactTurnSensitivity: 0.4,
+soundMaterial: "rubber",
+      slideSound: true,
 
-    slideSound: true,
-
-    rubberUntilSettled: true,
-    settleTimer: 0,
-  });
+      rubberUntilSettled: true,
+      settleTimer: 0,
+    });
 
     body.wakeUp();
 
@@ -4466,16 +4757,26 @@ this.pushableObjects.push({
     body.sleepSpeedLimit = 0.03;
     body.sleepTimeLimit = 0.8;
 
-    this.addBody(body);
+ this.addBody(body);
+  this.attachCubeImpactSound(body, {
+      objectMaterial: "metal",
+      soundTag: "red_cube",
+      pitchMultiplier: 0.95,
+      minImpactSpeed: 0.9,
+    });;
 
     if (!this.pushableObjects) {
       this.pushableObjects = [];
     }
 
+ 
     this.pushableObjects.push({
       mesh: marker,
       body,
+      slideSound: true,
+      soundMaterial: "red_cube",
     });
+
 
     // Сохраняем ссылку на кубик.
     // Потом по нему будем проверять активацию гнезда.
@@ -4485,7 +4786,7 @@ this.pushableObjects.push({
     return { mesh: marker, body };
   }
 
-  buildRoom2GoalShelfPhysics() {
+ buildRoom2GoalShelfPhysics() {
     const cfg = this.getRoom2GoalShelfConfig();
 
     const centerX = cfg.rightWallX - cfg.shelfD / 2;
@@ -4493,9 +4794,7 @@ this.pushableObjects.push({
     const centerZ = cfg.frontWallZ - cfg.shelfW / 2;
 
     // === ОСНОВНОЙ КОРПУС ПОЛКИ ===
-    // Боковины делаем как у параллелепипедов:
-    // не "липкие", чтобы шар не цеплялся странно за грань.
-    this.createPhysicsWall(
+    const shelfBase = this.createPhysicsWall(
       centerX,
       centerY,
       centerZ,
@@ -4504,29 +4803,23 @@ this.pushableObjects.push({
       cfg.shelfW / 2,
       this.matBox,
     );
+    shelfBase.userData = { surfaceMaterial: "metal" };
 
     // === ТОНКАЯ ЦЕПКАЯ ВЕРХНЯЯ ПЛОЩАДКА ===
-    // Делаем её так же, как у жёлтого и зелёного блоков:
-    // тонкий отдельный collider чуть выше поверхности полки.
-
     const topInset = 0.18;
-
     const topThickness = 0.04;
     const topGap = 0.01;
 
-    this.createPhysicsWall(
+    const shelfTop = this.createPhysicsWall(
       centerX,
-
       cfg.topY + topGap + topThickness / 2,
-
       centerZ,
-
       cfg.shelfD / 2 - topInset,
       topThickness / 2,
       cfg.shelfW / 2 - topInset,
-
       this.matBoxTop,
     );
+    shelfTop.userData = { surfaceMaterial: "metal" };
   }
 
   isRoom2GoalCubeInSocket() {
@@ -5225,7 +5518,6 @@ this.pushableObjects.push({
       texture.offset.set(mirrorX ? 1 : 0, 0);
 
       texture.anisotropy = 4;
-      
 
       return texture;
     };
@@ -8419,7 +8711,7 @@ this.pushableObjects.push({
       const diffuserMat = new THREE.MeshStandardMaterial({
         color: 0xdddddd,
         emissive: 0xffffff,
-        emissiveIntensity: isCorridor ? 0.8  : 0.0,
+        emissiveIntensity: isCorridor ? 0.8 : 0.0,
         roughness: 0.6,
         metalness: 0.1,
       });

@@ -24,6 +24,7 @@ openDoor: null,
 boxSlide: null,
 shelfMove: null,
 cubeImpact: null,
+stage4Confirm: null,
 };
 
 this.currentOpenDoorSound = null;
@@ -31,8 +32,84 @@ this.currentBoxSlideSound = null;
 this.boxSlideGain = null;
 this.boxSlideStopTimer = null;
 this.initPromise = null;
+this.soundTags = [
+      "rubber",
+      "plastic",
+      "metal",
+      "marble",
+      "wood",
+      "ceramic",
+      "red_cube",
+    ];
+    this.materialPools = {};
+    for (const tag of this.soundTags) {
+      this.materialPools[tag] = { impacts: [], slide: null, lastIndex: -1 };
+    }
+this.currentSlideMaterial = null;
+    this.spatialWorld = null;
+    this.listenerBody = null;
+    this._rayResult = null;
   }
 
+setSpatialContext(world, listenerBody, raycastResult = null) {
+    this.spatialWorld = world;
+    this.listenerBody = listenerBody;
+    if (raycastResult) {
+      this._rayResult = raycastResult;
+    }
+  }
+
+  getSpatialParams(sourceBody) {
+    if (
+      !this.spatialWorld ||
+      !this.listenerBody ||
+      !sourceBody ||
+      sourceBody === this.listenerBody
+    ) {
+      return { gainScale: 1.0, occluded: false };
+    }
+
+    const from = this.listenerBody.position;
+    const to = sourceBody.position;
+
+    // 1. Затухание от расстояния (до 6 м — 100%, к 40 м падает до 15%)
+    const dist = from.distanceTo(to);
+    const gainScale = Math.max(0.15, Math.min(1.0, 1.0 - (dist - 6) / 34));
+
+    // 2. Проверка преграды (стены) между шаром игрока и источником звука
+    let occluded = false;
+   if (this.spatialWorld.raycastClosest && this._rayResult){
+      const rayFrom = from.clone();
+      const rayTo = to.clone();
+      rayFrom.y += 0.2;
+      rayTo.y += 0.2;
+
+      const result = this._rayResult || {};
+      if (result.reset) result.reset();
+
+      this.spatialWorld.raycastClosest(
+        rayFrom,
+        rayTo,
+        { skipBackfaces: true },
+        result,
+      );
+
+      if (
+        result.hasHit &&
+        result.body &&
+        result.body !== sourceBody &&
+        result.body !== this.listenerBody &&
+        result.body.mass === 0
+      ) {
+        occluded = true;
+      }
+    }
+
+    return {
+      gainScale: occluded ? gainScale * 0.45 : gainScale,
+      occluded,
+    };
+  }
   // 1. Просыпаемся (теперь только один асинхронный метод)
   async resumeContext() {
     if (!this.ctx) this.init();
@@ -178,39 +255,59 @@ this.initPromise = null;
     this.currentOpenDoorSound = null;
   }
 
-  async startBoxSlideLoop() {
-  await this.resumeContext();
-
-  if (!this.ctx || this.ctx.state === "suspended") return;
-  if (this.initPromise) await this.initPromise;
-  if (!this.uiBuffers.boxSlide) return;
-
-  // Если игровой SFX-канал ещё приглушён меню — быстро включаем.
-  if (this.isMenuMuted && this.fadeIn) {
-    this.fadeIn(0.08);
+getSlideBufferForMaterial(material = "rubber") {
+    const pool = this.materialPools?.[material];
+    return pool?.slide || this.uiBuffers.boxSlide;
   }
 
-  if (this.currentBoxSlideSound) return;
+  async startBoxSlideLoop(material = "rubber") {
+    await this.resumeContext();
+
+    if (!this.ctx || this.ctx.state === "suspended") return;
+    if (this.initPromise) await this.initPromise;
+
+    const buffer = this.getSlideBufferForMaterial(material);
+    if (!buffer) return;
+
+    if (this.isMenuMuted && this.fadeIn) {
+      this.fadeIn(0.08);
+    }
+
+    // Если начал скользить объект из другого материала — плавно перезапускаем сэмпл
+    if (this.currentBoxSlideSound && this.currentSlideMaterial !== material) {
+      this.stopBoxSlide();
+    }
+
+    if (this.currentBoxSlideSound) return;
 
     const source = this.ctx.createBufferSource();
-    source.buffer = this.uiBuffers.boxSlide;
+    source.buffer = buffer;
     source.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 500;
 
     const gain = this.ctx.createGain();
     gain.gain.value = 0;
 
-    source.connect(gain);
+   source.connect(gain); // вместо source.connect(filter); filter.connect(gain);
     gain.connect(this.sfxGainNode || this.ctx.destination);
 
-    source.start(0);
+    // Временный тест начала звука красного кубика.
+const startOffset = material === "red_cube" ? 0.75 : 0;
 
-    this.currentBoxSlideSound = source;
+source.start(0, startOffset);
+
+this.currentBoxSlideSound = source;
+    this.boxSlideFilter = filter;
     this.boxSlideGain = gain;
+    this.currentSlideMaterial = material;
   }
 
-  async updateBoxSlide(intensity = 0) {
+async updateBoxSlide(intensity = 0, material = "rubber", sourceBody = null) {
     if (!this.ctx) {
-      if (intensity > 0.005) {
+      if (intensity > 0.002) {
         await this.resumeContext();
       } else {
         return;
@@ -220,35 +317,62 @@ this.initPromise = null;
     if (!this.ctx) return;
 
     const safeIntensity = Math.max(0, Math.min(1, intensity));
+    const t = this.ctx.currentTime;
 
-    if (safeIntensity > 0.005) {
+    if (safeIntensity > 0.002) {
       if (this.boxSlideStopTimer) {
         clearTimeout(this.boxSlideStopTimer);
         this.boxSlideStopTimer = null;
       }
 
-      await this.startBoxSlideLoop();
+      const wasStopped = !this.currentBoxSlideSound;
+      await this.startBoxSlideLoop(material);
+
+      const spatial = this.getSpatialParams(sourceBody);
 
       if (this.boxSlideGain) {
-        const targetVolume = 0.45 * safeIntensity;
-        this.boxSlideGain.gain.setTargetAtTime(
-          targetVolume,
-          this.ctx.currentTime,
-          0.08,
-        );
+        // Более отзывчивая кривая громкости (0.8 вместо 1.35), чтобы тихое скольжение сразу было слышно
+     
+const slideVolumeMultiplier =
+  material === "red_cube" ? 2.0 : 1.0;
+
+const curvedVolume =
+  Math.pow(safeIntensity, 0.8) *
+  0.85 *
+  spatial.gainScale *
+  slideVolumeMultiplier;
+
+
+        if (wasStopped) {
+          // Мгновенный старт звука без задержки на нарастание
+          this.boxSlideGain.gain.cancelScheduledValues(t);
+          this.boxSlideGain.gain.setValueAtTime(curvedVolume, t);
+        } else {
+          this.boxSlideGain.gain.setTargetAtTime(curvedVolume, t, 0.03);
+        }
+      }
+
+      if (this.currentBoxSlideSound) {
+        this.currentBoxSlideSound.playbackRate.setTargetAtTime(1.0, t, 0.06);
+      }
+
+      if (this.boxSlideFilter) {
+        const rawFreq = 1200 + Math.pow(safeIntensity, 1.1) * 3300;
+        const targetFreq = spatial.occluded ? Math.min(rawFreq, 380) : rawFreq;
+        this.boxSlideFilter.frequency.setTargetAtTime(targetFreq, t, 0.05);
       }
 
       return;
     }
 
     if (this.boxSlideGain) {
-      this.boxSlideGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
+      this.boxSlideGain.gain.setTargetAtTime(0, t, 0.06);
     }
 
     if (!this.boxSlideStopTimer) {
       this.boxSlideStopTimer = setTimeout(() => {
         this.stopBoxSlide();
-      }, 350);
+      }, 220);
     }
   }
 
@@ -262,21 +386,25 @@ this.initPromise = null;
       try {
         this.currentBoxSlideSound.stop();
         this.currentBoxSlideSound.disconnect();
-      } catch (e) {
-        // Звук мог уже остановиться.
-      }
+      } catch (e) {}
+    }
+
+    if (this.boxSlideFilter) {
+      try {
+        this.boxSlideFilter.disconnect();
+      } catch (e) {}
     }
 
     if (this.boxSlideGain) {
       try {
         this.boxSlideGain.disconnect();
-      } catch (e) {
-        // Уже отключён.
-      }
+      } catch (e) {}
     }
 
     this.currentBoxSlideSound = null;
+    this.boxSlideFilter = null;
     this.boxSlideGain = null;
+    this.currentSlideMaterial = null;
   }
 
   async playShelfMove(volume = 0.42) {
@@ -345,66 +473,216 @@ this.initPromise = null;
   };
 }
 
-async playCubeImpact(impactSpeed = 1) {
+
+async playStage4Confirm(volume = 0.35) {
   await this.resumeContext();
 
-  if (
-    !this.ctx ||
-    this.ctx.state === "suspended"
-  ) {
-    return;
-  }
+  if (!this.ctx || this.ctx.state !== "running") return;
+  if (this.initPromise) await this.initPromise;
 
-  if (this.initPromise) {
-    await this.initPromise;
-  }
-
-  const buffer =
-    this.uiBuffers.cubeImpact;
-
+  const buffer = this.uiBuffers.stage4Confirm;
   if (!buffer) {
+    console.warn('Звук "stage4Confirm" не загружен!');
     return;
   }
 
-  const source =
-    this.ctx.createBufferSource();
-
-  const gain =
-    this.ctx.createGain();
-
-  // Сильный удар громче,
-  // слабый отскок — тише.
-  const volume =
-    Math.max(
-      0.12,
-      Math.min(
-        0.75,
-        impactSpeed / 8,
-      ),
-    );
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
 
   source.buffer = buffer;
-
-  gain.gain.value = volume;
+  gain.gain.value = Math.max(0, Math.min(1, volume));
 
   source.connect(gain);
-
-  gain.connect(
-    this.sfxGainNode ||
-      this.ctx.destination,
-  );
-
-  source.start(0);
+  gain.connect(this.sfxGainNode);
 
   source.onended = () => {
-    try {
-      source.disconnect();
-      gain.disconnect();
-    } catch (e) {
-      // Звук уже закончился.
-    }
+    source.disconnect();
+    gain.disconnect();
   };
+
+  source.start();
 }
+
+
+pickImpactBuffer(material = "rubber", fallbackMaterial = null) {
+    let pool = this.materialPools?.[material];
+    if ((!pool || pool.impacts.length === 0) && fallbackMaterial) {
+      pool = this.materialPools?.[fallbackMaterial];
+    }
+
+    if (pool && pool.impacts.length > 0) {
+      if (pool.impacts.length === 1) return pool.impacts[0];
+
+      let idx = Math.floor(Math.random() * pool.impacts.length);
+      if (idx === pool.lastIndex) {
+        idx = (idx + 1) % pool.impacts.length;
+      }
+      pool.lastIndex = idx;
+      return pool.impacts[idx];
+    }
+
+    return this.uiBuffers.cubeImpact;
+  }
+
+
+  
+ensureRoomEcho() {
+    if (this.roomEchoInput || !this.ctx) return;
+
+    this.roomEchoInput = this.ctx.createGain();
+    this.roomEchoInput.gain.value = 0.28;
+
+    const delay = this.ctx.createDelay(1.0);
+    delay.delayTime.value = 0.085;
+
+    const damping = this.ctx.createBiquadFilter();
+    damping.type = "lowpass";
+    damping.frequency.value = 1800;
+
+    const feedback = this.ctx.createGain();
+    feedback.gain.value = 0.22;
+
+    this.roomEchoInput.connect(delay);
+    delay.connect(damping);
+    damping.connect(this.sfxGainNode || this.ctx.destination);
+    damping.connect(feedback);
+    feedback.connect(delay);
+  }
+
+  async playCubeImpact(
+    impactSpeed = 1,
+    {
+      objectMaterial = "rubber",
+      soundTag = null,
+      surfaceMaterial = "ceramic",
+      pitchMultiplier = 1.0,
+      isSlowMo = false,
+      sourceBody = null,
+    } = {},
+  ) {
+    await this.resumeContext();
+
+    if (!this.ctx || this.ctx.state === "suspended") return;
+    if (this.initPromise) await this.initPromise;
+
+    const primaryTag = soundTag || objectMaterial;
+
+    const objBuffer = this.pickImpactBuffer(primaryTag, objectMaterial);
+    const surfBuffer = this.pickImpactBuffer(surfaceMaterial);
+    if (!objBuffer && !surfBuffer) return;
+
+    const spatial = this.getSpatialParams(sourceBody);
+    const t = this.ctx.currentTime;
+    const normalized = Math.max(0, Math.min(1, (impactSpeed - 1.4) / 13.6));
+
+    // Настройки акустики поверхности
+    let maxFilterFreq = 5600;
+    let surfaceGainScale = 1.0;
+    let surfacePitchScale = 1.18;
+
+    if (surfaceMaterial === "rubber") {
+      maxFilterFreq = 750;
+      surfaceGainScale = 0.72;
+      surfacePitchScale = 0.82;
+    } else if (surfaceMaterial === "wood") {
+      maxFilterFreq = 2200;
+      surfaceGainScale = 0.88;
+      surfacePitchScale = 0.96;
+    } else if (surfaceMaterial === "plastic") {
+      maxFilterFreq = 3400;
+      surfaceGainScale = 0.92;
+      surfacePitchScale = 1.05;
+    } else if (surfaceMaterial === "metal") {
+      maxFilterFreq = 6500;
+      surfaceGainScale = 1.05;
+      surfacePitchScale = 1.24;
+    }
+
+    if (spatial.occluded) {
+      maxFilterFreq = Math.min(maxFilterFreq, 380);
+    }
+
+  // Если файл всего один — делаем разброс тона шире (±18%), чтобы удары не звучали одинаково
+  const activePool =
+      this.materialPools?.[primaryTag]?.impacts?.length > 0
+        ? this.materialPools[primaryTag]
+        : this.materialPools?.[objectMaterial];
+    const isSingleFile = (activePool?.impacts?.length || 0) <= 1;
+    const randomPitch = isSingleFile
+      ? 0.82 + Math.random() * 0.36
+      : 0.90 + Math.random() * 0.20;
+    const weightShift = 1.05 - normalized * 0.14;
+    const slowMoFactor = isSlowMo ? 0.65 : 1.0;
+
+    // Индивидуальная громкость столкновений красного кубика.
+    const impactVolumeMultiplier =
+      primaryTag === "red_cube" ||
+      surfaceMaterial === "red_cube"
+        ? 0.50
+        : 1.0;
+
+    const baseVolume =
+      Math.max(0.08, Math.min(0.95, Math.pow(normalized, 1.35) * 0.95)) *
+      surfaceGainScale *
+      spatial.gainScale *
+      impactVolumeMultiplier;
+
+
+    const playLayer = (buffer, gainRatio, layerPitch = 1.0) => {
+      if (!buffer) return;
+      const source = this.ctx.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.setValueAtTime(
+        randomPitch *
+          weightShift *
+          pitchMultiplier *
+          surfacePitchScale *
+          layerPitch *
+          slowMoFactor,
+        t,
+      );
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      const baseFreq = spatial.occluded
+        ? 220
+        : surfaceMaterial === "rubber"
+          ? 320
+          : 650;
+      filter.frequency.setValueAtTime(
+        baseFreq + Math.pow(normalized, 1.2) * (maxFilterFreq - baseFreq),
+        t,
+      );
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(baseVolume * gainRatio, t);
+
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGainNode || this.ctx.destination);
+      this.ensureRoomEcho();
+      if (this.roomEchoInput) {
+        gain.connect(this.roomEchoInput);
+      }
+
+      source.start(0);
+      source.onended = () => {
+        try {
+          source.disconnect();
+          filter.disconnect();
+          gain.disconnect();
+        } catch (e) {}
+      };
+    };
+
+    // Слой 1: основной звук падающего объекта
+    playLayer(objBuffer, 1.0, 1.0);
+
+    // Слой 2: отклик поверхности (если это не та же самая заглушка)
+    if (surfBuffer && surfBuffer !== objBuffer) {
+      playLayer(surfBuffer, 0.65, 0.94);
+    }
+  }
 
   async loadUISounds() {
     console.log("🔊 Попытка загрузки звуков UI...");
@@ -435,8 +713,9 @@ const [
   bios_click,
   openDoor,
   boxSlide,
-  shelfMove,
+   shelfMove,
   cubeImpact,
+  stage4Confirm,
 ] = await Promise.all([
   load("audio/mouse_menu.mp3"),
   load("audio/start.mp3"),
@@ -451,6 +730,7 @@ const [
   load("audio/box-slide.mp3"),
   load("audio/shelf-move.mp3"),
   load("audio/cube-impact.mp3"),
+    load("audio/stage4-confirm.mp3"),
 ]);
 
     this.uiBuffers.mouse_menu = m;
@@ -466,8 +746,34 @@ const [
     this.uiBuffers.boxSlide = boxSlide;
 this.uiBuffers.shelfMove = shelfMove;
 this.uiBuffers.cubeImpact = cubeImpact;
+this.uiBuffers.stage4Confirm = stage4Confirm;
 
     console.log("📂 Все буферы UI обновлены", this.uiBuffers);
+
+    // Тихая загрузка звуков материалов (не ругается, если файл ещё не добавлен)
+    const loadOptional = async (url) => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const arrayBuffer = await res.arrayBuffer();
+        return await this.ctx.decodeAudioData(arrayBuffer);
+      } catch (e) {
+        return null;
+      }
+    };
+
+  await Promise.all(
+      this.soundTags.map(async (mat) => {
+        const [imp1, imp2, imp3, slide] = await Promise.all([
+          loadOptional(`audio/${mat}-impact-1.mp3`),
+          loadOptional(`audio/${mat}-impact-2.mp3`),
+          loadOptional(`audio/${mat}-impact-3.mp3`),
+          loadOptional(`audio/${mat}-slide.mp3`),
+        ]);
+        this.materialPools[mat].impacts = [imp1, imp2, imp3].filter(Boolean);
+        this.materialPools[mat].slide = slide;
+      }),
+    );
   }
   async playUI(type) {
     // 1. Пытаемся разбудить контекст
@@ -582,12 +888,26 @@ async playVolumePreview(type, volume) {
     }
   }
 
-  playHitSound(velocity, isSlowMo) {
+  playHitSound(velocity, isSlowMo, surfaceMaterial = "ceramic", sourceBody = null) {
     if (!this.ctx || this.sfxVolume === 0) return;
     const now = performance.now();
-    if (now - this.lastHitTime < 30) return;
+    if (now - this.lastHitTime < 45) return;
     this.lastHitTime = now;
 
+    // Если загружен хотя бы один файл marble-impact-1.mp3 — играем реальный камень
+    if (this.materialPools?.marble?.impacts?.length > 0 || this.uiBuffers.cubeImpact) {
+      if (velocity < 1.2) return;
+    this.playCubeImpact(velocity, {
+        objectMaterial: "marble",
+        surfaceMaterial,
+        pitchMultiplier: 1.0,
+        isSlowMo,
+        sourceBody,
+      });
+      return;
+    }
+
+    // Запасной синтезатор, пока файлы marble-impact не добавлены в папку audio/
     let intensity = Math.min(velocity / 15, 1);
     if (intensity < 0.1) return;
 
@@ -596,22 +916,24 @@ async playVolumePreview(type, volume) {
     const filter = this.ctx.createBiquadFilter();
 
     filter.type = "lowpass";
-    filter.frequency.value = 950 + intensity * 1200;
+    filter.frequency.value =
+      surfaceMaterial === "rubber" ? 420 : 950 + intensity * 1200;
 
     osc.connect(filter);
     filter.connect(gainNode);
     gainNode.connect(this.sfxGainNode);
 
     const randomDetune = (Math.random() - 0.5) * 120;
-    let freq = 320 + randomDetune;
+    let freq = (surfaceMaterial === "rubber" ? 210 : 320) + randomDetune;
     if (isSlowMo) freq /= 2;
 
     const t = this.ctx.currentTime;
     osc.frequency.setValueAtTime(freq, t);
     osc.frequency.exponentialRampToValueAtTime(freq / 3, t + 0.12);
 
+    const surfScale = surfaceMaterial === "rubber" ? 0.55 : 1.0;
     gainNode.gain.setValueAtTime(0, t);
-    gainNode.gain.linearRampToValueAtTime(intensity * 0.55, t + 0.012);
+    gainNode.gain.linearRampToValueAtTime(intensity * 0.55 * surfScale, t + 0.012);
     gainNode.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
 
     osc.start();

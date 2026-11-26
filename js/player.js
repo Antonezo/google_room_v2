@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import * as CANNON from "cannon-es";
 import { CONFIG } from "./config.js";
+import { audioManager } from "./audio.js";
 
 export class PlayerController {
   constructor(
@@ -25,6 +26,40 @@ export class PlayerController {
       CONFIG.PLAYER.MASS,
       startPos,
     );
+    audioManager?.setSpatialContext?.(
+      this.world,
+      this.body,
+      new CANNON.RaycastResult(),
+    );
+    this.body.addEventListener("collide", (event) => {
+      const otherBody = event.body;
+      const contact = event.contact;
+      if (!otherBody || !contact) return;
+
+      // Считаем скорость столкновения строго перпендикулярно поверхности удара
+      const relVx = this.body.velocity.x - otherBody.velocity.x;
+      const relVy = this.body.velocity.y - otherBody.velocity.y;
+      const relVz = this.body.velocity.z - otherBody.velocity.z;
+
+      const impactSpeed = Math.abs(
+        relVx * contact.ni.x +
+        relVy * contact.ni.y +
+        relVz * contact.ni.z,
+      );
+
+      // Отсекаем плавное качение, оставляем только реальные удары и падения
+      if (impactSpeed < 1.5) return;
+
+   // Если ударились сверху (нормаль по Y > 0.7) и у объекта задан отдельный материал верха — берём его
+      const isTopHit = Math.abs(contact.ni.y) > 0.7;
+      const surfaceMaterial =
+        (isTopHit && otherBody.userData?.topSurfaceMaterial) ||
+        otherBody.userData?.surfaceMaterial ||
+        otherBody.userData?.objectMaterial ||
+        "ceramic";
+
+   audioManager?.playHitSound(impactSpeed, false, surfaceMaterial, this.body);
+    });
 
     // Инкапсулированная тень
     const shadowGeo = new THREE.CircleGeometry(playerRadius, 32);

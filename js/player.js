@@ -2,6 +2,7 @@ import * as THREE from "three";
 import * as CANNON from "cannon-es";
 import { CONFIG } from "./config.js";
 import { audioManager } from "./audio.js";
+import { PlayerLandingShadow } from "./player-landing-shadow.js";
 
 export class PlayerController {
   constructor(
@@ -61,16 +62,7 @@ export class PlayerController {
    audioManager?.playHitSound(impactSpeed, false, surfaceMaterial, this.body);
     });
 
-    // Инкапсулированная тень
-    const shadowGeo = new THREE.CircleGeometry(playerRadius, 32);
-    shadowGeo.rotateX(-Math.PI / 2);
-    const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
-      transparent: true,
-      opacity: 0.5,
-      depthWrite: false,
-    });
-    this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    this.shadowMesh = new PlayerLandingShadow();
     this.scene.add(this.shadowMesh);
 
     this.interactivePlatforms = interactivePlatforms;
@@ -582,19 +574,11 @@ if (wantsJump) {
   }
 
   updateShadow() {
-    if (!this.shadowMesh) return;
-    const floorY = CONFIG.WORLD.FLOOR_LEVEL;
-    this.shadowMesh.position.set(
-      this.body.interpolatedPosition.x,
-      floorY + 0.05,
-      this.body.interpolatedPosition.z,
+    this.shadowMesh.update(
+      this.world,
+      this.body,
+      this.radius,
+      CONFIG.WORLD.FLOOR_LEVEL,
     );
-
-    const heightOffset =
-      this.body.interpolatedPosition.y - this.radius - floorY;
-    let shadowScale = Math.max(0.2, 1.0 - heightOffset / 12.0);
-
-    this.shadowMesh.scale.set(shadowScale, shadowScale, shadowScale);
-    this.shadowMesh.material.opacity = 0.5 * shadowScale;
   }
 }

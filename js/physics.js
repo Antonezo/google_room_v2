@@ -177,14 +177,17 @@ installDirectionalBoxFriction() {
         ? -contactEquation.ni.y
         : contactEquation.ni.y;
 
-    const UPWARD_SURFACE_THRESHOLD = 0.7;
+       const surfaceBody = bodyA.material === this.matHeavy ? bodyB : bodyA;
+    const upwardSurfaceThreshold = surfaceBody.userData?.isRoom1Stage4Border
+      ? 0.55
+      : 0.7;
     const TOP_FRICTION =
       otherMat === this.matBox ? 3.5 :
       otherMat === this.matTutorialShelf ? 3.2 : 1.2;
     const SIDE_FRICTION = 0.02;
 
     const friction =
-      surfaceNormalY > UPWARD_SURFACE_THRESHOLD
+           surfaceNormalY > upwardSurfaceThreshold
         ? TOP_FRICTION
         : SIDE_FRICTION;
 

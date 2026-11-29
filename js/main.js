@@ -136,6 +136,7 @@ export class GoogleRoomApp {
         // Единая конфигурация выходного лифта.
         exitElevator: {
           doorId: "room1_exit",
+                    doorPosition: { x: 0, z: 15 },
 
           // Выход комнаты 1 доступен сразу.
           unlocked: false,
@@ -178,7 +179,7 @@ export class GoogleRoomApp {
           // Точка, на которую камера смотрит.
           cameraLookPoint: {
             x: 0,
-            y: 1.8,
+            y: 3.5,
             z: 14.0,
           },
         },
@@ -201,6 +202,7 @@ export class GoogleRoomApp {
 
         exitElevator: {
           doorId: "room2_exit",
+                    doorPosition: { x: 0, z: -37.5 },
 
           // По умолчанию закрыт.
           // Разблокируется после решения головоломки.
@@ -234,15 +236,15 @@ export class GoogleRoomApp {
           // Камера кат-сцены находится внутри комнаты
           // и смотрит на новый лифт на дальней стене.
           cameraPoint: {
-            x: 8.0,
-            y: 5.0,
-            z: -27.0,
+            x: 0,
+            y: 9.0,
+            z: -23.5,
           },
 
           cameraLookPoint: {
             x: 0,
-            y: 1.6,
-            z: -39.0,
+            y: 3.5,
+            z: -38.5,
           },
         },
 
@@ -1261,76 +1263,141 @@ export class GoogleRoomApp {
     return config.exitElevator.activationZone;
   }
 
-  updateExitElevatorMarker(timeSec = 0) {
-    if (
-      !this.exitElevatorMarker ||
-      !this.exitElevatorMarkerFloor ||
-      !this.exitElevatorMarkerFloorRing ||
-      !this.exitElevatorMarkerBeam
-    ) {
-      return;
-    }
+    getExitDoorFrame(exitElevator) {
+    const { doorPosition, approachPoint } = exitElevator;
+    const dx = approachPoint.x - doorPosition.x;
+    const dz = approachPoint.z - doorPosition.z;
+    const distance = Math.hypot(dx, dz);
+
+    return {
+      ...doorPosition,
+      normalX: dx / distance,
+      normalZ: dz / distance,
+    };
+  }
+
+  isExitPassageBlocked(passage) {
+    const {
+      x, z, normalX, normalZ, markerDistance,
+      doorHalfWidth, markerHalfWidth, cabinHalfWidth, cabinDepth,
+    } = passage;
+
+    return this.levelBuilder.pushableObjects.some(({ body }) => {
+      if (!body) return false;
+      if (body.aabbNeedsUpdate) body.updateAABB();
+
+      const { lowerBound, upperBound } = body.aabb;
+      const dx = (lowerBound.x + upperBound.x) / 2 - x;
+      const dz = (lowerBound.z + upperBound.z) / 2 - z;
+      const halfX = (upperBound.x - lowerBound.x) / 2;
+      const halfZ = (upperBound.z - lowerBound.z) / 2;
+
+      const depth = dx * normalX + dz * normalZ;
+      const side = dx * normalZ - dz * normalX;
+      const halfDepth = halfX * Math.abs(normalX) + halfZ * Math.abs(normalZ);
+      const halfSide = halfX * Math.abs(normalZ) + halfZ * Math.abs(normalX);
+      const nearDepth = depth - halfDepth;
+      const farDepth = depth + halfDepth;
+
+      const inCabin =
+        nearDepth < 0 &&
+        farDepth > -cabinDepth &&
+        side - halfSide < cabinHalfWidth &&
+        side + halfSide > -cabinHalfWidth;
+      if (inCabin) return true;
+
+      const near = Math.max(nearDepth, 0);
+      const far = Math.min(farDepth, markerDistance);
+      if (near >= far) return false;
+
+      const widthAt = (depthAlongPassage) => THREE.MathUtils.lerp(
+        doorHalfWidth,
+        markerHalfWidth,
+        depthAlongPassage / markerDistance,
+      );
+      const halfWidth = Math.max(widthAt(near), widthAt(far));
+
+      return side - halfSide < halfWidth && side + halfSide > -halfWidth;
+    });
+  }
+
+  updateExitPassage(dt = 0) {
+    const playerBody = this.playerController?.body;
+    if (!playerBody || !this.levelBuilder) return false;
 
     const zone = this.getCurrentExitActivationZone();
-    const isUnlocked = this.isExitElevatorUnlocked();
+    const exitElevator = this.getCurrentExitElevator();
+    if (!zone || !exitElevator) return false;
 
-    const shouldShow =
-      this.isGameActive &&
-      !this.isPaused &&
-      !this.isExitingToMenu &&
-      !this.isElevatorSequenceActive &&
-      isUnlocked &&
-      !!zone;
-
-    this.exitElevatorMarker.visible = shouldShow;
-
-    if (!shouldShow) {
-      return;
+    const tutorialExit = this.currentLevelId === 1;
+    let marker = this.exitElevatorMarker;
+    if (
+      marker?.parent?.parent !== this.levelBuilder.currentRoomGroup ||
+      marker?.userData.levelId !== this.currentLevelId
+    ) {
+      marker = null;
     }
 
-    const floorY = CONFIG.WORLD.FLOOR_LEVEL + 0.02;
-    const markerRadius = zone.markerRadius ?? zone.radius;
+    if (tutorialExit) {
+      if (!marker || (!marker.visible && !marker.userData.collected)) {
+        return false;
+      }
+    } else {
+      const unlocked = this.isExitElevatorUnlocked();
+      if (!marker && unlocked) {
+        marker = this.createExitElevatorMarker(exitElevator, zone);
+      }
+      if (!marker) return false;
 
-    // Скорость оставляем спокойной, меняем только амплитуду.
-    const radiusPulse = 1.0 + Math.sin(timeSec * 2.4) * 0.035;
-    const outerHeight = 3.4 + Math.sin(timeSec * 2.0) * 0.55;
+      marker.visible = unlocked && !this.isElevatorSequenceActive;
+      if (!unlocked) {
+        marker.userData.outline.visible = false;
+        marker.userData.needsReentry = false;
+        return false;
+      }
 
-    this.exitElevatorMarker.position.set(zone.x, floorY, zone.z);
-
-    // Пол: делаем немного заметнее, особенно для белого пола 1-й комнаты.
-    this.exitElevatorMarkerFloor.scale.set(
-      markerRadius * 1.04,
-      markerRadius * 1.04,
-      1,
-    );
-    this.exitElevatorMarkerFloor.material.opacity =
-      0.82 + Math.sin(timeSec * 2.0) * 0.05;
-
-    // Кольцо на полу
-    const shouldShowFloorRing = this.currentLevelId === 1;
-
-    this.exitElevatorMarkerFloorRing.visible = shouldShowFloorRing;
-
-    if (shouldShowFloorRing) {
-      this.exitElevatorMarkerFloorRing.scale.set(
-        markerRadius * 1.08,
-        markerRadius * 1.08,
-        1,
-      );
-
-      this.exitElevatorMarkerFloorRing.material.opacity =
-        0.55 + Math.sin(timeSec * 2.0 + 0.2) * 0.05;
+      const hover = marker.userData.hover;
+      hover.time += dt;
+      marker.rotation.y = (hover.time * 2 * Math.PI) / 8;
+      marker.position.y =
+        hover.baseY + 0.12 * Math.sin((hover.time * 2 * Math.PI) / 2.5);
     }
 
-    // Внешний луч
-    this.exitElevatorMarkerBeam.scale.set(
-      markerRadius * radiusPulse,
-      outerHeight,
-      markerRadius * radiusPulse,
-    );
-    this.exitElevatorMarkerBeam.position.y = outerHeight * 0.5;
-    this.exitElevatorMarkerBeam.material.opacity =
-      0.2 + Math.sin(timeSec * 2.0) * 0.03;
+    const { passage, outline } = marker.userData;
+    const blocked = this.isExitPassageBlocked(passage);
+    outline.visible = blocked;
+    if (blocked) {
+      const phase = (performance.now() / 3600) * 2 * Math.PI;
+      outline.material.opacity = 0.12 + 0.04 * Math.cos(phase);
+    }
+
+    const [crystal, edges] = marker.children;
+    const edgeColor = blocked ? 0xffca54 : 0x98ffb8;
+    crystal.material.color.setHex(blocked ? 0xe0ddd6 : 0xd6e0d9);
+    edges.material.color.setHex(edgeColor);
+    edges.material.emissive.setHex(edgeColor);
+    edges.material.emissiveIntensity = 0.3;
+
+    const { x, z } = playerBody.position;
+    const insideMarker =
+      Math.hypot(x - marker.position.x, z - marker.position.z) <=
+      marker.userData.radius;
+    const insideExit = Math.hypot(x - zone.x, z - zone.z) <= zone.radius;
+
+    if (!insideMarker && !insideExit) {
+      marker.userData.needsReentry = false;
+    } else if (blocked) {
+      marker.userData.needsReentry = true;
+    }
+
+    const waiting = blocked || marker.userData.needsReentry === true;
+    marker.userData.active =
+      tutorialExit &&
+      this.room1Tutorial.state === "collecting" &&
+      !marker.userData.collected &&
+      !waiting;
+
+    return waiting;
   }
 
   getCurrentExitElevator() {
@@ -1419,6 +1486,8 @@ export class GoogleRoomApp {
     // ==========================================
 
     this.room1Tutorial.step = 1;
+    this.room1Tutorial.finale = null;
+    this.room1Tutorial.exitMarker = null;
     this.room1Tutorial.state = "collecting";
 
     this.room1Tutorial.collected = 0;
@@ -1603,20 +1672,14 @@ export class GoogleRoomApp {
 
       const startShelf = routeShelves[0];
 
-      const finishShelf = shelves.find((shelf) => shelf.role === "finish");
-
       this.startRoom1PlatformAnimation({
-        platforms: [startShelf, finishShelf].filter(Boolean),
+        platforms: [startShelf].filter(Boolean),
 
         direction: "forward",
         duration: 0.8,
 
         completionAction: "stage3_initial_shelves_ready",
       });
-
-      if (this.playerController) {
-        this.playerController.isLocked = true;
-      }
 
       return;
     }
@@ -1627,6 +1690,54 @@ export class GoogleRoomApp {
     }
 
     console.log(`[ROOM 1] Tutorial step ${step} started.`);
+  }
+
+  updateRoom1FinaleCamera(dt) {
+    const tutorial = this.room1Tutorial;
+    const finale = tutorial.finale;
+    const pivot = this.cameraPivot;
+
+    const turnDuration = 1.6;
+    const holdDuration = 0.3;
+    finale.time += dt;
+
+    const dx = finale.marker.position.x - pivot.position.x;
+    const dy = finale.marker.position.y - pivot.position.y;
+    const dz = finale.marker.position.z - pivot.position.z;
+
+    const targetYaw = Math.atan2(-dx, -dz);
+    const targetPitch = Math.atan2(dy, Math.hypot(dx, dz));
+
+    // Выбираем короткий путь, даже если мышью сделали несколько оборотов.
+    const yawDifference = targetYaw - finale.startYaw;
+    const shortestYaw = Math.atan2(
+      Math.sin(yawDifference),
+      Math.cos(yawDifference),
+    );
+
+    const t = THREE.MathUtils.smoothstep(finale.time, 0, turnDuration);
+    pivot.rotation.set(
+      THREE.MathUtils.lerp(finale.startPitch, targetPitch, t),
+      finale.startYaw + shortestYaw * t,
+      0,
+      "YXZ",
+    );
+
+    this.cameraController.update(dt, this.playerController.mesh.position);
+
+    if (!finale.revealed && finale.time >= turnDuration) {
+      finale.revealed = true;
+      finale.marker.visible = true;
+      this.updateExitPassage();
+      this.levelBuilder.activateExitElevator(1);
+      audioManager?.playUI("biosClick");
+    }
+
+    if (finale.time >= turnDuration + holdDuration) {
+      this.playerController.isLocked = false;
+      tutorial.state = "collecting";
+      tutorial.finale = null;
+    }
   }
 
   collectRoom1TutorialMarker(marker) {
@@ -1641,8 +1752,20 @@ export class GoogleRoomApp {
 
     this.room1Tutorial.collected += 1;
 
-    // Пока временный звук.
-    audioManager?.playUI("biosClick");
+    const stage5Role = marker.userData.stage5Role;
+
+    if (stage5Role !== "upper") {
+      audioManager?.playUI("biosClick");
+    }
+    const route = marker.userData.powerRoute;
+    if (route) {
+      route.time = 0;
+      if (route.rim) {
+        route.rim.emissive.setHex(0x79dcff);
+        route.rim.emissiveIntensity = 0.65;
+      }
+      return;
+    }
 
     // ==========================================
     // ЭТАП 3 — ПОСЛЕДОВАТЕЛЬНЫЙ МАРШРУТ
@@ -1650,50 +1773,35 @@ export class GoogleRoomApp {
 
     if (this.room1Tutorial.step === 3) {
       const shelves = this.levelBuilder?.room1TutorialStage3Shelves || [];
-
       const routeShelves = shelves.filter((shelf) => shelf.role === "route");
+      const nextIndex = (marker.userData.stage3ShelfIndex ?? -1) + 1;
 
-      const currentIndex = marker.userData.stage3ShelfIndex ?? -1;
-
-      const nextIndex = currentIndex + 1;
-
-      // ------------------------------------------
-      // ЕСТЬ ЕЩЁ ОДНА СИНЯЯ ПОЛКА
-      // ------------------------------------------
+      marker.userData.stage3Indicator?.color.setHex(0x9de8ff);
+      this.room1Tutorial.state = "rebuilding";
 
       if (nextIndex < routeShelves.length) {
-        const nextShelf = routeShelves[nextIndex];
-
         this.room1Tutorial.stage3PendingShelfIndex = nextIndex;
-
-        // Пока следующая полка выезжает,
-        // новые маркеры не проверяем.
-        this.room1Tutorial.state = "rebuilding";
-
         this.startRoom1PlatformAnimation({
-          platforms: [nextShelf],
-
+          platforms: [routeShelves[nextIndex]],
           direction: "forward",
           duration: 0.65,
-
           completionAction: "stage3_next_shelf_ready",
         });
-
-        console.log(`[ROOM 1] Stage 3: opening shelf ${nextIndex + 1}.`);
-
         return;
       }
 
-      // ------------------------------------------
-      // ЭТО БЫЛ ПОСЛЕДНИЙ СИНИЙ МАРКЕР
-      // ------------------------------------------
+      const goal = this.levelBuilder.room1TutorialGoal;
+      if (goal) {
+        goal.visible = false;
+        goal.userData.active = false;
+      }
 
-      this.room1Tutorial.state = "goal";
-
-      this.levelBuilder?.showRoom1TutorialGoal();
-
-      console.log("[ROOM 1] Stage 3: finish goal activated.");
-
+      this.startRoom1PlatformAnimation({
+        platforms: [this.levelBuilder.room1TutorialStage3FinishShelf],
+        direction: "forward",
+        duration: 0.65,
+        completionAction: "stage3_finish_shelf_ready",
+      });
       return;
     }
 
@@ -1738,10 +1846,6 @@ export class GoogleRoomApp {
 
             upperShelf.stage5SoundPlayed = false;
 
-            if (this.playerController) {
-              this.playerController.isLocked = true;
-            }
-
             console.log("[ROOM 1] Stage 5: upper shelf opening.");
           }
         }
@@ -1754,12 +1858,35 @@ export class GoogleRoomApp {
       // ------------------------------------------
 
       if (role === "upper") {
+        const player = this.playerController;
+        player.isLocked = true;
+        player.body.velocity.x = 0;
+        player.body.velocity.z = 0;
+        player.body.angularVelocity.set(0, 0, 0);
+
+               const exitMarker = this.createExitElevatorMarker(
+          this.getCurrentExitElevator(),
+          this.getCurrentExitActivationZone(),
+          18,
+        );
+
+        exitMarker.userData.stage5Role = "exit";
+        this.levelBuilder.room1TutorialMarkers.push(exitMarker);
+
+        this.room1Tutorial.finale = {
+          time: 0,
+          startYaw: this.cameraPivot.rotation.y,
+          startPitch: this.cameraPivot.rotation.x,
+          marker: exitMarker,
+          revealed: false,
+        };
+        this.room1Tutorial.state = "showing_exit";
+        return;
+      }
+
+      if (role === "exit") {
         this.room1Tutorial.state = "finished";
-
         this.unlockExitElevator(1);
-
-        console.log("[ROOM 1] Stage 5 completed. Exit elevator unlocked.");
-
         return;
       }
 
@@ -1782,6 +1909,14 @@ export class GoogleRoomApp {
   completeRoom1TutorialStep() {
     if (this.room1Tutorial.state !== "goal") return;
 
+    if (this.room1Tutorial.step === 3) {
+      const body = this.playerController.body;
+      body.velocity.x = 0;
+      body.velocity.z = 0;
+      body.angularVelocity.x = 0;
+      body.angularVelocity.z = 0;
+    }
+
     this.room1Tutorial.state = "goal_approaching";
     this.room1Tutorial.transitionTimer = 0;
 
@@ -1800,6 +1935,37 @@ export class GoogleRoomApp {
     );
   }
 
+  updateRoom1Stage3ShelfRetraction(shelves, previousTime, time) {
+    const { shelfDelay, shelfDuration } = this.room1Tutorial.stage4Transition;
+
+    for (let index = 0; index < shelves.length; index++) {
+      const shelf = shelves[index];
+      const startTime = index * shelfDelay;
+      if (time <= startTime) continue;
+
+      if (previousTime <= startTime) {
+        shelf.marker?.userData.stage3Indicator?.color.setHex(0x48565f);
+        audioManager?.playShelfMove(0.42);
+      }
+
+      const progress =
+        time >= startTime + shelfDuration
+          ? 1
+          : (time - startTime) / shelfDuration;
+      const eased = progress * progress * (3 - 2 * progress);
+      this.levelBuilder.setRoom1TutorialPlatformProgress(shelf, 1 - eased);
+
+      if (progress === 1) {
+        shelf.extended = false;
+      }
+    }
+
+    return (
+      shelves.length === 0 ||
+      time >= (shelves.length - 1) * shelfDelay + shelfDuration
+    );
+  }
+
   updateRoom1Tutorial(dt) {
     if (this.currentLevelId !== 1) return;
 
@@ -1813,23 +1979,37 @@ export class GoogleRoomApp {
 
     const tutorial = this.room1Tutorial;
     const playerBody = this.playerController.body;
-    if (tutorial.step === 4) {
-      this.levelBuilder.updateRoom1TutorialStage4Zones();
+    for (const marker of this.levelBuilder.room1TutorialMarkers) {
+      const hover = marker.userData.hover;
+      if (!marker.visible || !hover) continue;
 
-      const zones = this.levelBuilder.room1TutorialStage4Zones || [];
+      hover.time += dt;
+      marker.rotation.y = (hover.time * Math.PI * 2) / 8;
+      marker.position.y =
+        hover.baseY + 0.12 * Math.sin((hover.time * Math.PI * 2) / 2.5);
+    }
+    if (
+      tutorial.state === "collecting" &&
+      this.levelBuilder.updateRoom1TutorialPowerDisk(dt)
+    ) {
+      tutorial.state = "goal";
+      this.levelBuilder.showRoom1TutorialGoal();
+    }
 
-      const allCorrect =
-        zones.length === 4 &&
-        zones.every((zone) => zone?.occupiedByCorrectCube === true);
+    const powerGoal = this.levelBuilder.room1TutorialGoal;
+    if (powerGoal?.visible && powerGoal.userData.powerHaloTime) {
+      powerGoal.userData.powerHaloTime.value += dt;
+    }
+    if (
+      tutorial.step === 4 &&
+      (tutorial.state === "collecting" || tutorial.state === "goal")
+    ) {
+      const allCorrect = this.levelBuilder.updateRoom1TutorialStage4Zones();
 
-      if (allCorrect && !tutorial.stage4Solved) {
-        tutorial.stage4Solved = true;
-
-        this.levelBuilder.showRoom1TutorialStage4Goal();
-
-        tutorial.state = "goal";
-
-        console.log("[ROOM 1] Stage 4 puzzle solved!");
+      if (allCorrect !== tutorial.stage4Solved) {
+        tutorial.stage4Solved = allCorrect;
+        this.levelBuilder.setRoom1TutorialStage4GoalActive(allCorrect);
+        tutorial.state = allCorrect ? "goal" : "collecting";
       }
     }
 
@@ -1839,31 +2019,87 @@ export class GoogleRoomApp {
 
     const platformAnimation = tutorial.platformAnimation;
 
-    if (platformAnimation.active) {
-      platformAnimation.time += dt;
+    if (
+      tutorial.step === 3 &&
+      tutorial.collected > 0 &&
+      !platformAnimation.active &&
+      ["collecting", "goal", "goal_approaching"].includes(tutorial.state) &&
+      this.playerController.isGrounded === true &&
+      playerBody.position.y <=
+        this.levelBuilder.floorY + (CONFIG.PLAYER.RADIUS || 1.5) + 0.25
+    ) {
+      tutorial.state = "rebuilding";
+      tutorial.collected = 0;
+      tutorial.stage3CurrentShelfIndex = 0;
+      tutorial.stage3PendingShelfIndex = -1;
 
-      const rawProgress = platformAnimation.time / platformAnimation.duration;
-
-      const progress = THREE.MathUtils.clamp(rawProgress, 0, 1);
-
-      // Smoothstep.
-      const eased = progress * progress * (3 - 2 * progress);
-
-      const movementProgress =
-        platformAnimation.direction === "reverse" ? 1 - eased : eased;
-
-      const platforms = platformAnimation.platforms || [];
-
-      for (const platform of platforms) {
-        if (!platform) continue;
-
-        this.levelBuilder.setRoom1TutorialPlatformProgress(
-          platform,
-          movementProgress,
-        );
+      for (const marker of this.levelBuilder.room1TutorialMarkers) {
+        marker.visible = false;
+        marker.userData.active = false;
+        marker.userData.collected = false;
       }
 
-      if (progress >= 1) {
+      const goal = this.levelBuilder.room1TutorialGoal;
+      if (goal) {
+        goal.visible = false;
+        goal.userData.active = false;
+
+        if (goal.userData.powerHaloTime) {
+          goal.userData.powerHaloTime.value = 0;
+        }
+      }
+
+      const shelves = this.levelBuilder.room1TutorialStage3Shelves
+        .slice(1)
+        .filter((shelf) => shelf.extended)
+        .reverse();
+
+      this.startRoom1PlatformAnimation({
+        platforms: shelves,
+        direction: "reverse",
+        completionAction: "stage3_reset_shelf_ready",
+      });
+      return;
+    }
+
+    if (platformAnimation.active) {
+      const previousTime = platformAnimation.time;
+      platformAnimation.time += dt;
+
+      const platforms = platformAnimation.platforms;
+      const isStage3Reset =
+        platformAnimation.completionAction === "stage3_reset_shelf_ready";
+      let finished;
+
+      if (isStage3Reset) {
+        finished = this.updateRoom1Stage3ShelfRetraction(
+          platforms,
+          previousTime,
+          platformAnimation.time,
+        );
+      } else {
+        const progress = THREE.MathUtils.clamp(
+          platformAnimation.time / platformAnimation.duration,
+          0,
+          1,
+        );
+        const eased = progress * progress * (3 - 2 * progress);
+        const movementProgress =
+          platformAnimation.direction === "reverse" ? 1 - eased : eased;
+
+        for (const platform of platforms) {
+          if (platform) {
+            this.levelBuilder.setRoom1TutorialPlatformProgress(
+              platform,
+              movementProgress,
+            );
+          }
+        }
+
+        finished = progress >= 1;
+      }
+
+      if (finished) {
         const completionAction = platformAnimation.completionAction;
 
         platformAnimation.active = false;
@@ -1877,6 +2113,11 @@ export class GoogleRoomApp {
         // ========================================
 
         if (completionAction === "unlock_player") {
+          if (tutorial.step === 2) {
+            for (const marker of this.levelBuilder.room1TutorialMarkers) {
+              marker.visible = true;
+            }
+          }
           if (this.playerController) {
             this.playerController.isLocked = false;
           }
@@ -1893,30 +2134,37 @@ export class GoogleRoomApp {
         // ПЕРВЫЕ ДВЕ ПОЛКИ ЭТАПА 3 ГОТОВЫ
         // ========================================
         else if (completionAction === "stage3_initial_shelves_ready") {
-          const shelves = this.levelBuilder.room1TutorialStage3Shelves || [];
-
-          const routeShelves = shelves.filter(
+          const firstShelf = this.levelBuilder.room1TutorialStage3Shelves.find(
             (shelf) => shelf.role === "route",
           );
 
-          const startShelf = routeShelves[0];
-
-          // Только теперь показываем первый
-          // синий маркер.
-          if (startShelf?.marker) {
-            startShelf.marker.visible = true;
-            startShelf.marker.userData.active = true;
+          if (firstShelf?.marker) {
+            firstShelf.extended = true;
+            firstShelf.marker.visible = true;
+            firstShelf.marker.userData.active = true;
           }
 
-          tutorial.state = "collecting";
           tutorial.stage3CurrentShelfIndex = 0;
           tutorial.stage3PendingShelfIndex = -1;
+          tutorial.state = "collecting";
 
           if (this.playerController) {
             this.playerController.isLocked = false;
           }
+        } else if (completionAction === "stage3_finish_shelf_ready") {
+          const finishShelf = this.levelBuilder.room1TutorialStage3FinishShelf;
+          finishShelf.extended = true;
 
-          console.log("[ROOM 1] Tutorial step 3 ready.");
+          tutorial.state = "goal";
+          this.levelBuilder.showRoom1TutorialGoal();
+        } else if (completionAction === "stage3_reset_shelf_ready") {
+          const firstMarker = this.levelBuilder.room1TutorialMarkers[0];
+          firstMarker.userData.stage3Indicator?.color.setHex(0x48565f);
+          firstMarker.visible = true;
+          firstMarker.userData.active = true;
+
+          tutorial.state = "collecting";
+          this.playerController.isLocked = false;
         } else if (completionAction === "stage3_next_shelf_ready") {
           const shelves = this.levelBuilder.room1TutorialStage3Shelves || [];
 
@@ -1927,6 +2175,9 @@ export class GoogleRoomApp {
           const nextIndex = tutorial.stage3PendingShelfIndex;
 
           const nextShelf = routeShelves[nextIndex];
+          if (nextShelf) {
+            nextShelf.extended = true;
+          }
 
           if (nextShelf?.marker) {
             nextShelf.marker.visible = true;
@@ -1954,107 +2205,75 @@ export class GoogleRoomApp {
 
     if (tutorial.state === "stage3_to_4") {
       const transition = tutorial.stage4Transition;
-
+      const previousTime = transition.time;
       transition.time += dt;
 
       const time = transition.time;
+      const latchDuration = 0.12;
+      const latchProgress = 0.15;
+      const liftStartTime = latchDuration + 0.65;
+      const liftEndTime = liftStartTime + transition.borderDuration;
 
-      // ========================================
-      // ПОДЪЁМ БОРДЮРА
-      // ========================================
+      if (previousTime < liftEndTime) {
+        const progress =
+          latchProgress * THREE.MathUtils.smoothstep(time, 0, latchDuration) +
+          (1 - latchProgress) *
+            THREE.MathUtils.smoothstep(time, liftStartTime, liftEndTime);
 
-      const borders = this.levelBuilder.room1TutorialStage4Borders || [];
-
-      const borderRawProgress = time / transition.borderDuration;
-
-      const borderProgress = THREE.MathUtils.clamp(borderRawProgress, 0, 1);
-
-      const borderEased =
-        borderProgress * borderProgress * (3 - 2 * borderProgress);
-
-      for (const border of borders) {
-        this.levelBuilder.setRoom1TutorialPlatformProgress(border, borderEased);
-      }
-
-      this.levelBuilder.setRoom1TutorialStage4TestPlatformProgress(borderEased);
-
-      // ========================================
-      // ПОЛКИ УХОДЯТ СНИЗУ ВВЕРХ
-      // ========================================
-
-      const shelves = this.levelBuilder.room1TutorialStage3Shelves || [];
-
-      for (let index = 0; index < shelves.length; index++) {
-        const shelf = shelves[index];
-
-        // Первая полка начинает сразу.
-        // Каждая следующая — чуть позже.
-        const shelfStartTime = index * transition.shelfDelay;
-
-        const localTime = time - shelfStartTime;
-        if (localTime >= 0 && !shelf.stage3RetractSoundPlayed) {
-          shelf.stage3RetractSoundPlayed = true;
-
-          audioManager?.playShelfMove(0.42);
+        for (const border of this.levelBuilder.room1TutorialStage4Borders) {
+          this.levelBuilder.setRoom1TutorialPlatformProgress(border, progress);
         }
 
-        const rawProgress = localTime / transition.shelfDuration;
+        this.levelBuilder.setRoom1TutorialStage4TestPlatformProgress(progress);
 
-        const progress = THREE.MathUtils.clamp(rawProgress, 0, 1);
-
-        const eased = progress * progress * (3 - 2 * progress);
-
-        // 1 = полностью выдвинута.
-        // 0 = полностью спрятана.
-        const movementProgress = 1 - eased;
-
-        this.levelBuilder.setRoom1TutorialPlatformProgress(
-          shelf,
-          movementProgress,
-        );
+        if (time >= liftEndTime) {
+          this.levelBuilder.activateRoom1TutorialStage4TestCube();
+        }
       }
 
-      // ========================================
-      // ЖДЁМ, ПОКА УЙДЁТ САМАЯ ВЕРХНЯЯ ПОЛКА
-      // ========================================
+      if (this.playerController.isLocked) {
+        if (time < liftEndTime) return;
 
-      const shelvesFinishTime =
-        shelves.length > 0
-          ? (shelves.length - 1) * transition.shelfDelay +
-            transition.shelfDuration
-          : 0;
+        const cubes = this.levelBuilder.room1TutorialStage4Cubes;
+        for (const cube of cubes) {
+          const body = cube.body;
+          if (!body || cube.hasLanded) continue;
 
-      const transitionFinished =
-        time >= Math.max(transition.borderDuration, shelvesFinishTime);
-
-      if (transitionFinished) {
-        tutorial.step = 4;
-
-        tutorial.state = "stage4_wait_landing";
-
-        console.log(
-          "[ROOM 1] Stage 4 border ready. Waiting for player landing.",
-        );
-      }
-
-      return;
-    }
-
-    // ==========================================
-    // ШАР УПАЛ НА ГОТОВЫЙ БОРДЮР
-    // ==========================================
-
-    if (tutorial.state === "stage4_wait_landing") {
-      if (this.playerController.isGrounded === true) {
-        this.levelBuilder.activateRoom1TutorialStage4TestCube();
-
-        tutorial.state = "collecting";
-
-        if (this.playerController) {
-          this.playerController.isLocked = false;
+          cube.hasLanded = this.world.contacts.some(
+            ({ bi, bj, ni, enabled }) =>
+              enabled !== false &&
+              ((bi === body && ni.y < -0.5) || (bj === body && ni.y > 0.5)),
+          );
         }
 
-        console.log("[ROOM 1] Player landed. Stage 4 can begin.");
+        if (!cubes.every((cube) => cube.hasLanded)) return;
+        this.playerController.isLocked = false;
+      }
+
+      if (transition.shelfTime === null) {
+        const touchedFloor = this.world.contacts.some(
+          ({ bi, bj }) =>
+            (bi === playerBody && bj.userData?.isRoom1Floor) ||
+            (bj === playerBody && bi.userData?.isRoom1Floor),
+        );
+
+        if (touchedFloor) transition.shelfTime = 0;
+      }
+
+      if (transition.shelfTime !== null) {
+        const previousShelfTime = transition.shelfTime;
+        transition.shelfTime += dt;
+
+        const shelvesFinished = this.updateRoom1Stage3ShelfRetraction(
+          this.levelBuilder.room1TutorialStage3Shelves,
+          previousShelfTime,
+          transition.shelfTime,
+        );
+
+        if (shelvesFinished && time >= liftEndTime) {
+          tutorial.step = 4;
+          tutorial.state = "collecting";
+        }
       }
 
       return;
@@ -2077,7 +2296,6 @@ export class GoogleRoomApp {
 
       const eased = progress * progress * (3 - 2 * progress);
 
-   
       // ------------------------------------------
       // БОРДЮР ОПУСКАЕТСЯ
       // ------------------------------------------
@@ -2221,10 +2439,6 @@ export class GoogleRoomApp {
 
         tutorial.state = "collecting";
 
-        if (this.playerController) {
-          this.playerController.isLocked = false;
-        }
-
         console.log("[ROOM 1] Stage 5: upper shelf ready.");
       }
 
@@ -2284,6 +2498,17 @@ export class GoogleRoomApp {
         // Теперь скрываем зелёный маркер.
         goal.visible = false;
 
+        if (tutorial.step === 3) {
+          this.levelBuilder.createRoom1TutorialStage4Goal();
+
+          const transition = tutorial.stage4Transition;
+          transition.time = 0;
+          transition.shelfTime = null;
+          tutorial.state = "stage3_to_4";
+          audioManager?.playUI("biosClick");
+          return;
+        }
+
         // Теперь этап действительно завершён.
         tutorial.state = "transition";
         tutorial.transitionTimer = 0;
@@ -2302,8 +2527,25 @@ export class GoogleRoomApp {
     if (tutorial.state === "transition") {
       tutorial.transitionTimer += dt;
 
-      // Потом здесь будет настоящая анимация перестройки.
-      if (tutorial.transitionTimer >= 0.55) {
+      const isPowerStage = tutorial.step === 1 || tutorial.step === 2;
+      const powerDownDelay = 0.1;
+      const powerDownDuration = 0.85;
+      const transitionDuration = isPowerStage
+        ? powerDownDelay + powerDownDuration
+        : 0.55;
+      const finished = tutorial.transitionTimer >= transitionDuration;
+
+      if (isPowerStage) {
+        const progress = finished
+          ? 1
+          : Math.max(
+              0,
+              (tutorial.transitionTimer - powerDownDelay) / powerDownDuration,
+            );
+        this.levelBuilder.setRoom1TutorialPowerDownProgress(progress);
+      }
+
+      if (finished) {
         const nextStep = tutorial.step + 1;
 
         // ==========================================
@@ -2313,6 +2555,7 @@ export class GoogleRoomApp {
 
         if (tutorial.step === 2 && nextStep === 3) {
           tutorial.state = "rebuilding";
+          this.playerController.isLocked = false;
 
           const oldPlatforms = this.levelBuilder.room1TutorialPlatforms || [];
 
@@ -2329,26 +2572,6 @@ export class GoogleRoomApp {
         }
 
         // ==========================================
-        // ОСОБЫЙ ПЕРЕХОД 3 → 4
-        // Бордюр начинает подниматься,
-        // а полки будут уходить снизу вверх.
-        // ==========================================
-
-        if (tutorial.step === 3 && nextStep === 4) {
-          tutorial.state = "stage3_to_4";
-
-          tutorial.stage4Transition.time = 0;
-
-          if (this.playerController) {
-            this.playerController.isLocked = true;
-          }
-
-          console.log("[ROOM 1] Starting transition 3 -> 4.");
-
-          return;
-        }
-
-        // ==========================================
         // ОСОБЫЙ ПЕРЕХОД 4 → 5
         // Опускаем бордюр и гасим цветные зоны.
         // Кубы остаются в комнате.
@@ -2360,7 +2583,7 @@ export class GoogleRoomApp {
           tutorial.state = "stage4_to_5";
 
           tutorial.stage5Transition.time = 0;
-
+          this.levelBuilder.setRoom1TutorialStage4GoalActive(false);
 
           // При начале опускания убираем физическую опору.
           // Визуально бордюры продолжат плавно уходить под пол.
@@ -2378,7 +2601,6 @@ export class GoogleRoomApp {
           for (const cube of cubes) {
             cube.body?.wakeUp();
           }
-
 
           if (this.playerController) {
             this.playerController.isLocked = true;
@@ -2905,155 +3127,97 @@ export class GoogleRoomApp {
     }
 
     this.interactivePlatforms = [];
-
-    // Визуальный зелёный маркер зоны активации лифта.
-    this.createExitElevatorMarker();
   }
 
-  createExitElevatorMarker() {
-    const markerGroup = new THREE.Group();
-    markerGroup.visible = false;
+    createExitElevatorMarker(exitElevator, zone, markerZ = zone.z) {
+    const exitMarker = this.levelBuilder.createRoom1TutorialMarker({
+      x: zone.x,
+      z: markerZ,
+      surfaceY: this.levelBuilder.floorY,
+      type: "goal",
+      cartridge: true,
+    });
+    exitMarker.visible = false;
+    exitMarker.userData.active = false;
+    exitMarker.userData.levelId = this.currentLevelId;
 
-    // =========================
-    // 1) МЯГКОЕ СВЕЧЕНИЕ НА ПОЛУ
-    // =========================
-    const floorCanvas = document.createElement("canvas");
-    floorCanvas.width = 256;
-    floorCanvas.height = 256;
+    const door = this.getExitDoorFrame(exitElevator);
+    const style = this.levelBuilder.getElevatorStyle();
+    const markerHalfWidth = (CONFIG.PLAYER.RADIUS || 1.5) + 0.15;
+    const passage = {
+      ...door,
+      markerDistance:
+        (zone.x - door.x) * door.normalX +
+        (markerZ - door.z) * door.normalZ +
+        markerHalfWidth,
+      doorHalfWidth: style.doorW / 2,
+      markerHalfWidth,
+      cabinHalfWidth: style.cabinW / 2,
+      cabinDepth: style.cabinDepth + 0.7,
+    };
 
-    const floorCtx = floorCanvas.getContext("2d");
-    const floorGradient = floorCtx.createRadialGradient(
-      128,
-      128,
-      8,
-      128,
-      128,
-      128,
+       const floorOffset = this.currentLevelId === 2 ? 0.088 : 0.04;
+    const y = this.levelBuilder.floorY + floorOffset;
+    const point = (side, depth) => new THREE.Vector3(
+      door.x + side * door.normalZ + depth * door.normalX,
+      y,
+      door.z - side * door.normalX + depth * door.normalZ,
     );
 
-    floorGradient.addColorStop(0.0, "rgba(120,255,140,0.70)");
-    floorGradient.addColorStop(0.35, "rgba(80,255,110,0.38)");
-    floorGradient.addColorStop(0.72, "rgba(40,210,70,0.14)");
-    floorGradient.addColorStop(1.0, "rgba(0,0,0,0.0)");
+    const geometry = new THREE.BufferGeometry().setFromPoints([
+      point(-passage.doorHalfWidth, 0),
+      point(passage.doorHalfWidth, 0),
+      point(passage.markerHalfWidth, passage.markerDistance),
+      point(-passage.markerHalfWidth, passage.markerDistance),
+    ]);
+    geometry.setIndex([0, 2, 1, 0, 3, 2]);
 
-    floorCtx.clearRect(0, 0, 256, 256);
-    floorCtx.fillStyle = floorGradient;
-    floorCtx.fillRect(0, 0, 256, 256);
+    const outline = new THREE.Mesh(
+      geometry,
+      new THREE.MeshBasicMaterial({
+        color: 0xffe58a,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
 
-    const floorTexture = new THREE.CanvasTexture(floorCanvas);
-    floorTexture.needsUpdate = true;
-
-    // =========================
-    // 2) ВЕРТИКАЛЬНЫЙ ALPHA-ГРАДИЕНТ
-    // =========================
-    const beamCanvas = document.createElement("canvas");
-    beamCanvas.width = 64;
-    beamCanvas.height = 256;
-
-    const beamCtx = beamCanvas.getContext("2d");
-    const beamGradient = beamCtx.createLinearGradient(0, 0, 0, 256);
-
-    // Для alphaMap:
-    // чёрный = полностью прозрачно;
-    // белый = полностью видно.
-    //
-    // У CylinderGeometry верх текстуры находится около y = 0,
-    // низ — около y = 256.
-    beamGradient.addColorStop(0.0, "rgb(0, 0, 0)");
-    beamGradient.addColorStop(0.18, "rgb(0, 0, 0)");
-    beamGradient.addColorStop(0.38, "rgb(18, 18, 18)");
-    beamGradient.addColorStop(0.58, "rgb(75, 75, 75)");
-    beamGradient.addColorStop(0.76, "rgb(165, 165, 165)");
-    beamGradient.addColorStop(0.92, "rgb(235, 235, 235)");
-    beamGradient.addColorStop(1.0, "rgb(255, 255, 255)");
-
-    beamCtx.clearRect(0, 0, 64, 256);
-    beamCtx.fillStyle = beamGradient;
-    beamCtx.fillRect(0, 0, 64, 256);
-
-    const beamTexture = new THREE.CanvasTexture(beamCanvas);
-    beamTexture.needsUpdate = true;
-
-    // =========================
-    // 3) МАТЕРИАЛЫ
-    // =========================
-    const floorMaterial = new THREE.MeshBasicMaterial({
-      color: 0x2fff57,
-      map: floorTexture,
-      transparent: true,
-      opacity: 0.82,
-      depthWrite: false,
-      side: THREE.DoubleSide,
+    const rimMaterial = new THREE.MeshStandardMaterial({
+      color: 0xb68b32,
+      emissive: 0xffc65c,
+      emissiveIntensity: 0.45,
+      metalness: 0.2,
+      roughness: 0.5,
     });
 
-    // Кольцо на полу — чтобы на белом полу маркер не терялся.
-    const floorRingMaterial = new THREE.MeshBasicMaterial({
-      color: 0x32ff5a,
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    const corners = geometry.getAttribute("position");
+    const start = new THREE.Vector3();
+    const end = new THREE.Vector3();
 
-    // Внешний слой — основной зелёный объём.
-    const outerBeamMaterial = new THREE.MeshBasicMaterial({
-      color: 0x32ff5a,
-      alphaMap: beamTexture,
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    for (let index = 0; index < corners.count; index++) {
+      start.fromBufferAttribute(corners, index);
+      end.fromBufferAttribute(corners, (index + 1) % corners.count);
 
-    // Внутренний слой — мягкий, но НЕ белый.
-    const innerBeamMaterial = new THREE.MeshBasicMaterial({
-      color: 0x7aff95,
-      alphaMap: beamTexture,
-      transparent: true,
-      opacity: 0.12,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+      const dx = end.x - start.x;
+      const dz = end.z - start.z;
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.hypot(dx, dz), 0.024, 0.065),
+        rimMaterial,
+      );
 
-    // =========================
-    // 4) ГЕОМЕТРИЯ
-    // =========================
-    const floorGlow = new THREE.Mesh(
-      new THREE.CircleGeometry(1.0, 64),
-      floorMaterial,
-    );
-    floorGlow.rotation.x = -Math.PI / 2;
-    floorGlow.position.y = 0.015;
-    floorGlow.renderOrder = 18;
+      strip.position.copy(start).lerp(end, 0.5);
+      strip.rotation.y = Math.atan2(-dz, dx);
+      outline.add(strip);
+    }
 
-    const floorRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.82, 1.0, 64),
-      floorRingMaterial,
-    );
-    floorRing.rotation.x = -Math.PI / 2;
-    floorRing.position.y = 0.02;
-    floorRing.renderOrder = 19;
+    outline.visible = false;
+    exitMarker.parent.add(outline);
+    exitMarker.userData.passage = passage;
+    exitMarker.userData.outline = outline;
 
-    const outerBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.0, 1.0, 1.0, 64, 1, true),
-      outerBeamMaterial,
-    );
-    outerBeam.renderOrder = 20;
-
-    const innerBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.62, 0.62, 1.0, 64, 1, true),
-      innerBeamMaterial,
-    );
-    markerGroup.add(floorGlow);
-    markerGroup.add(floorRing);
-    markerGroup.add(outerBeam);
-
-    this.exitElevatorMarker = markerGroup;
-    this.exitElevatorMarkerFloor = floorGlow;
-    this.exitElevatorMarkerFloorRing = floorRing;
-    this.exitElevatorMarkerBeam = outerBeam;
-
-    this.scene.add(markerGroup);
+    this.exitElevatorMarker = exitMarker;
+    return exitMarker;
   }
 
   clearBalls() {
@@ -3794,6 +3958,11 @@ export class GoogleRoomApp {
           );
 
           this.cameraPivot.rotation.z = 0;
+        } else if (
+          this.currentLevelId === 1 &&
+          this.room1Tutorial.state === "showing_exit"
+        ) {
+          this.updateRoom1FinaleCamera(dt);
         } else {
           // Обычная игровая камера и камера после прибытия в новый сектор.
           this.cameraController.update(dt, this.playerController.mesh.position);
@@ -3857,6 +4026,7 @@ export class GoogleRoomApp {
         this.levelBuilder.updateDoors(dt);
       }
 
+      const exitWaiting = this.updateExitPassage(dt);
       this.updateRoom1Tutorial(dt);
 
       // === 1. ТРИГГЕР ВЫХОДНОГО ЛИФТА ===
@@ -3875,7 +4045,15 @@ export class GoogleRoomApp {
       ) {
         const pPos = this.playerController.body.position;
 
-        const exitZone = this.getCurrentExitActivationZone();
+                const marker = this.exitElevatorMarker;
+        const exitZone =
+          this.currentLevelId === 1 && marker?.userData.collected
+            ? {
+                x: marker.position.x,
+                z: marker.position.z,
+                radius: marker.userData.radius,
+              }
+            : this.getCurrentExitActivationZone();
 
         let isPlayerInLevelExit = false;
 
@@ -3887,7 +4065,7 @@ export class GoogleRoomApp {
             dx * dx + dz * dz <= exitZone.radius * exitZone.radius;
         }
 
-        if (isPlayerInLevelExit) {
+        if (isPlayerInLevelExit && !exitWaiting) {
           const nextLevelId = this.getNextLevelId();
 
           // Если следующего уровня ещё нет, переход не запускаем.
@@ -3913,7 +4091,22 @@ export class GoogleRoomApp {
 
               // Запоминаем конфигурацию именно в момент запуска кат-сцены.
               // После смены уровня getCurrentExitElevator() уже вернёт другой конфиг.
-              this.activeExitElevator = exitElevator;
+                            const { x, z, normalX, normalZ } =
+                this.getExitDoorFrame(exitElevator);
+
+              this.activeExitElevator = {
+                ...exitElevator,
+                cameraPoint: {
+                  x: x + normalX * 14,
+                  y: 9.0,
+                  z: z + normalZ * 14,
+                },
+                cameraLookPoint: {
+                  x: x - normalX,
+                  y: 3.5,
+                  z: z - normalZ,
+                },
+              };
 
               this.isElevatorSequenceActive = true;
               this.elevatorPhase = "elevator_approaching";
@@ -3957,7 +4150,26 @@ export class GoogleRoomApp {
 
         const exitElevator = this.activeExitElevator;
 
-        if (exitElevator && playerRef && playerRef.body) {
+                if (
+          exitElevator &&
+          exitWaiting &&
+          this.elevatorPhase !== "level_direct_transition"
+        ) {
+          this.levelBuilder.openElevator(exitElevator.doorId);
+          this.isElevatorSequenceActive = false;
+          this.elevatorPhase = "";
+          this.activeExitElevator = null;
+          this.targetLevelId = null;
+          this.elevatorHoldPos = null;
+          this.elevatorCameraInitialized = false;
+          this.elevatorSettlingTime = 0;
+          playerRef.body.velocity.x = 0;
+          playerRef.body.velocity.z = 0;
+          playerRef.isLocked = false;
+          this.unlockGameplayCamera();
+        }
+
+        if (this.isElevatorSequenceActive && exitElevator && playerRef?.body) {
           const body = playerRef.body;
           const radius = CONFIG.PLAYER.RADIUS || 1.5;
 
@@ -4185,7 +4397,6 @@ export class GoogleRoomApp {
 
     this.wordManager.updateAnimations(currentTime);
     this.updateBallInstances(currentTime);
-    this.updateExitElevatorMarker(currentTime / 1000);
 
     // ==========================================
     // ЛОГИКА НЕЗАВИСИМОГО СВЕТА (ЛАБОРАТОРИЯ И КОРИДОР)

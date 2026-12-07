@@ -19,6 +19,8 @@ export let rubberBaseTex, rubberNormalTex, rubberRoughTex;
 // Поверхность выдвижных полок Room 1.
 export let shelfColorTex, shelfNormalTex, shelfRoughTex;
 export let stage5RubberColorTex, stage5RubberNormalTex, stage5RubberRoughTex;
+// Металлический пол Room 1.
+export let floorMetalColorTex, floorMetalNormalTex, floorMetalRoughTex;
 
 export function loadGameAssets(onProgress, onComplete) {
   const manager = new THREE.LoadingManager();
@@ -182,6 +184,40 @@ shelfRoughTex = textureLoader.load(
     setupShelfTexture(t),
 );
 
+// ==========================================
+// ROOM 1 — МЕТАЛЛИЧЕСКИЙ ПОЛ
+// ==========================================
+
+const setupFloorMetalTexture = (
+  texture,
+  isColor = false
+) => {
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+
+  texture.repeat.set(0.5, 0.5);
+
+  texture.anisotropy = 8;
+
+  if (isColor) {
+    texture.colorSpace = THREE.SRGBColorSpace;
+  }
+};
+
+floorMetalColorTex = textureLoader.load(
+  "Image/Floor_Metal_Color.png",
+  (t) => setupFloorMetalTexture(t, true),
+);
+
+floorMetalNormalTex = textureLoader.load(
+  "Image/Floor_Metal_NormalGL.png",
+  (t) => setupFloorMetalTexture(t),
+);
+
+floorMetalRoughTex = textureLoader.load(
+  "Image/Floor_Metal_Roughness.png",
+  (t) => setupFloorMetalTexture(t),
+);
   heatTex = textureLoader.load("Image/heat.png");
 
   ventGridTex = textureLoader.load("Image/ventGrid.png", (tex) => {

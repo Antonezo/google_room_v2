@@ -21,7 +21,10 @@ import {
   shelfRoughTex,
   stage5RubberColorTex,
   stage5RubberNormalTex,
-  stage5RubberRoughTex,
+stage5RubberRoughTex,
+floorMetalColorTex,
+floorMetalNormalTex,
+floorMetalRoughTex,
 } from "./scene.js";
 const ROOM1_STAGE4_BORDER_WIDTH = 4.0;
 export class LevelBuilder {
@@ -92,7 +95,7 @@ export class LevelBuilder {
     this.room1TutorialGoal = null;
 
     // Платформа с диском
-        this.room1TutorialPowerDisk = null;
+    this.room1TutorialPowerDisk = null;
 
     // Платформы текущего под-уровня.
     // Нужны в том числе для анимации их появления.
@@ -208,9 +211,9 @@ export class LevelBuilder {
   disposeObject3D(object) {
     if (!object) return;
 
-    object.traverse((child) => {
-      if (!child.isMesh) return;
-            if (child.isInstancedMesh) child.dispose();
+   object.traverse((child) => {
+  if (!child.isMesh && !child.isLine) return;
+      if (child.isInstancedMesh) child.dispose();
 
       if (child.geometry) {
         child.geometry.dispose();
@@ -275,6 +278,47 @@ export class LevelBuilder {
   }
 
   clearCurrentRoom() {
+    // ==========================================
+    // ОСВОБОЖДЕНИЕ СОБСТВЕННЫХ ТЕКСТУР ЛИФТОВ
+    // ==========================================
+
+    if (this.roomElevators) {
+
+      const textures = new Set();
+
+      for (const elevator of this.roomElevators.values()) {
+
+        const material = elevator.displayScreenMaterial;
+
+        // Текстуры дисплея.
+
+        if (material) {
+          if (material.map) {
+            textures.add(material.map);
+          }
+
+          if (material.emissiveMap) {
+            textures.add(material.emissiveMap);
+          }
+        }
+
+        // Индивидуальные текстуры лифта.
+
+        for (const texture of elevator.ownedTextures || []) {
+          if (texture) {
+            textures.add(texture);
+          }
+        }
+
+      }
+
+      // Освобождаем каждую текстуру только один раз.
+
+      for (const texture of textures) {
+        texture.dispose();
+      }
+
+    }
     // Сначала удаляем временные объекты и физику обучения Room 1.
     this.clearRoom1TutorialContent();
     this.room1TutorialStage4Borders = [];
@@ -289,7 +333,7 @@ export class LevelBuilder {
 
     this.room1TutorialGroup = null;
     this.clearGroup(this.currentRoomGroup);
-        this.room1TutorialPowerDisk = null;
+    this.room1TutorialPowerDisk = null;
     this.clearBodies(this.currentRoomBodies);
 
     if (this.pushableObjects) {
@@ -303,6 +347,7 @@ export class LevelBuilder {
     // При полной перестройке комнаты её головоломка
     // снова считается нерешённой.
     this.room2PuzzleSolved = false;
+    this.room2CompletionFlame = null;
     this.room2SocketFloorMaterial = null;
     this.room2SocketPulseTime = 0;
     this.room2SocketGlowLight = null;
@@ -927,7 +972,7 @@ export class LevelBuilder {
     return material;
   }
 
-attachCubeImpactSound(
+  attachCubeImpactSound(
     body,
     {
       objectMaterial = "rubber",
@@ -967,9 +1012,7 @@ attachCubeImpactSound(
       const relVz = pointVz - otherBody.velocity.z;
 
       const impactSpeed = Math.abs(
-        relVx * contact.ni.x +
-        relVy * contact.ni.y +
-        relVz * contact.ni.z,
+        relVx * contact.ni.x + relVy * contact.ni.y + relVz * contact.ni.z,
       );
 
       if (impactSpeed < minImpactSpeed) return;
@@ -978,15 +1021,48 @@ attachCubeImpactSound(
       if (now - body.userData.lastCubeImpactSoundTime < 180) return;
       body.userData.lastCubeImpactSoundTime = now;
 
-     // Определяем поверхность (если удар сверху и задан topSurfaceMaterial — берём его)
+      // Определяем поверхность (если удар сверху и задан topSurfaceMaterial — берём его)
       const isTopHit = Math.abs(contact.ni.y) > 0.7;
-      const surfaceMaterial =
-        (isTopHit && otherBody.userData?.topSurfaceMaterial) ||
-        otherBody.userData?.surfaceMaterial ||
-        otherBody.userData?.objectMaterial ||
-        "ceramic";
 
-   audioManager?.playCubeImpact(impactSpeed, {
+let surfaceMaterial =
+  (isTopHit && otherBody.userData?.topSurfaceMaterial) ||
+  otherBody.userData?.surfaceMaterial ||
+  otherBody.userData?.objectMaterial ||
+  "ceramic";
+
+// ==========================================
+// АКУСТИЧЕСКОЕ ОПРЕДЕЛЕНИЕ ОБОДКА
+// ==========================================
+
+const acousticRim = otherBody.userData?.acousticRim;
+
+if (acousticRim) {
+
+  const contactOffset =
+    contact.bi === otherBody
+      ? contact.ri
+      : contact.rj;
+
+  const localContact =
+    otherBody.quaternion.conjugate().vmult(
+      contactOffset
+    );
+
+  const onRim =
+    Math.abs(localContact.x) >=
+      acousticRim.halfX - acousticRim.rimWidth ||
+
+    Math.abs(localContact.z) >=
+      acousticRim.halfZ - acousticRim.rimWidth;
+
+  if (onRim) {
+
+    surfaceMaterial = acousticRim.material;
+
+  }
+}
+
+      audioManager?.playCubeImpact(impactSpeed, {
         objectMaterial,
         soundTag,
         surfaceMaterial,
@@ -1052,7 +1128,10 @@ attachCubeImpactSound(
     body.sleepTimeLimit = 0.8;
 
     this.addBody(body);
-  this.attachCubeImpactSound(body, { objectMaterial: "plastic", pitchMultiplier: 0.95 });
+    this.attachCubeImpactSound(body, {
+      objectMaterial: "plastic",
+      pitchMultiplier: 0.95,
+    });
 
     body.addEventListener("collide", (event) => {
       const otherBody = event.body;
@@ -1150,7 +1229,7 @@ attachCubeImpactSound(
       if (audioManager?.updateBoxSlide) audioManager.updateBoxSlide(0);
       return;
     }
-let maxSlideSpeed = 0;
+    let maxSlideSpeed = 0;
     let dominantSlideMaterial = "rubber";
     let dominantSlideBody = null;
     let activeSlidingObjects = 0;
@@ -1183,7 +1262,7 @@ let maxSlideSpeed = 0;
             touchingFloor = true;
             break;
           }
-         }
+        }
 
         const linearSpeed = Math.hypot(
           body.velocity.x,
@@ -1295,15 +1374,13 @@ let maxSlideSpeed = 0;
       obj.mesh.position.copy(obj.body.position);
       obj.mesh.quaternion.copy(obj.body.quaternion);
 
-     
-      
       // ==========================================
       // ЗВУК СКОЛЬЖЕНИЯ В ТОЧКАХ КОНТАКТА
       // ==========================================
 
       if (obj.slideSound && obj.body && !obj.rubberUntilSettled) {
         const body = obj.body;
-let objectMaxSlipSpeed = 0;
+        let objectMaxSlipSpeed = 0;
         for (const contact of this.world.contacts) {
           const isBi = contact.bi === body;
           const isBj = contact.bj === body;
@@ -1341,27 +1418,18 @@ let objectMaxSlipSpeed = 0;
           const tangentY = vy - normalSpeed * ny;
           const tangentZ = vz - normalSpeed * nz;
 
-          const slipSpeed = Math.hypot(
-            tangentX,
-            tangentY,
-            tangentZ,
-          );
+          const slipSpeed = Math.hypot(tangentX, tangentY, tangentZ);
 
-     
-          objectMaxSlipSpeed = Math.max(
-            objectMaxSlipSpeed,
-            slipSpeed,
-          );
+          objectMaxSlipSpeed = Math.max(objectMaxSlipSpeed, slipSpeed);
 
-       if (slipSpeed > maxSlideSpeed) {
+          if (slipSpeed > maxSlideSpeed) {
             maxSlideSpeed = slipSpeed;
             dominantSlideMaterial = obj.soundMaterial || "rubber";
             dominantSlideBody = body;
           }
-          
         }
 
-       // Даже самое лёгкое движение засчитываем
+        // Даже самое лёгкое движение засчитываем
         if (objectMaxSlipSpeed > 0.02) {
           activeSlidingObjects++;
         }
@@ -1369,29 +1437,24 @@ let objectMaxSlipSpeed = 0;
     }
 
     if (audioManager?.updateBoxSlide) {
-   
       // Защита звука от кратковременной потери контакта.
       if (maxSlideSpeed > 0.02) {
         this._heldSlideSpeed = maxSlideSpeed;
         this._heldSlideMaterial = dominantSlideMaterial;
         this._heldSlideBody = dominantSlideBody;
         this._slideContactGraceTimer = 0.09;
-
       } else if (
         (this._slideContactGraceTimer || 0) > 0 &&
-        this.pushableObjects.some(
-          (obj) => obj.body === this._heldSlideBody
-        )
+        this.pushableObjects.some((obj) => obj.body === this._heldSlideBody)
       ) {
         this._slideContactGraceTimer = Math.max(
           0,
-          this._slideContactGraceTimer - dt
+          this._slideContactGraceTimer - dt,
         );
 
         maxSlideSpeed = this._heldSlideSpeed || 0;
         dominantSlideMaterial = this._heldSlideMaterial;
         dominantSlideBody = this._heldSlideBody;
-
       } else {
         this._heldSlideSpeed = 0;
         this._heldSlideMaterial = null;
@@ -1399,14 +1462,17 @@ let objectMaxSlipSpeed = 0;
         this._slideContactGraceTimer = 0;
       }
 
-
       const minSlipSpeed = 0.02;
       const effectiveSpeed = Math.max(0, maxSlideSpeed - minSlipSpeed);
 
       // Растягиваем шкалу: теперь интенсивность плавно растёт вплоть до скорости 12-14
       const intensity = 1 - Math.exp(-effectiveSpeed / 5.5);
 
-      audioManager.updateBoxSlide(intensity, dominantSlideMaterial, dominantSlideBody);
+      audioManager.updateBoxSlide(
+        intensity,
+        dominantSlideMaterial,
+        dominantSlideBody,
+      );
     }
   }
 
@@ -1742,7 +1808,7 @@ let objectMaxSlipSpeed = 0;
     // ПОЛ И ПОТОЛОК
     // ==========================================
 
-  this.createRoom1Floor(roomW, roomD);
+    this.createRoom1Floor(roomW, roomD);
 
     this.addTiledWall(
       roomW,
@@ -2317,11 +2383,11 @@ let objectMaxSlipSpeed = 0;
   }
 
   clearRoom1TutorialContent() {
-        for (const route of this.room1TutorialPowerRoutes ?? []) {
+    for (const route of this.room1TutorialPowerRoutes ?? []) {
       if (route.rim) route.rim.emissiveIntensity = 0;
     }
     this.room1TutorialPowerRoutes = null;
-        this.setRoom1TutorialStage4TestPlatformProgress(0);
+    this.setRoom1TutorialStage4TestPlatformProgress(0);
 
     const disk = this.room1TutorialPowerDisk;
     if (disk) {
@@ -2362,7 +2428,7 @@ let objectMaxSlipSpeed = 0;
 
     if (Array.isArray(this.room1TutorialStage3Shelves)) {
       for (const shelf of this.room1TutorialStage3Shelves) {
-                shelf.stage3Indicator?.color.setHex(0x48565f);
+        shelf.stage3Indicator?.color.setHex(0x48565f);
         shelf.marker = null;
         shelf.extended = false;
         this.setRoom1TutorialPlatformProgress(shelf, 0);
@@ -2370,9 +2436,9 @@ let objectMaxSlipSpeed = 0;
     }
 
     for (const border of this.room1TutorialStage4Borders) {
-  border.body.collisionFilterMask = -1;
-  this.setRoom1TutorialPlatformProgress(border, 0);
-}
+      border.body.collisionFilterMask = -1;
+      this.setRoom1TutorialPlatformProgress(border, 0);
+    }
     this.room1TutorialStage4Zones = [];
     this.room1TutorialStage4Cubes = [];
     this.room1TutorialStage5Shelves = [];
@@ -2383,10 +2449,10 @@ let objectMaxSlipSpeed = 0;
     this.room1TutorialGoal = null;
   }
 
- createRoom1TutorialCartridge(isGoal = false) {
+  createRoom1TutorialCartridge(isGoal = false) {
     const cartridge = new THREE.Group();
 
-        const radius = 0.535;
+    const radius = 0.535;
     const heightScale = 1.25;
     const geometry = new THREE.OctahedronGeometry(radius);
     geometry.scale(0.65, heightScale, 0.65);
@@ -2395,11 +2461,11 @@ let objectMaxSlipSpeed = 0;
     const crystal = new THREE.Mesh(
       geometry,
       new THREE.MeshStandardMaterial({
-      color: this.getElevatorStyle().doorColor,
+        color: this.getElevatorStyle().doorColor,
         metalness: 0.28,
         roughness: 0.52,
         flatShading: true,
-                transparent: true,
+        transparent: true,
         opacity: 0.8,
       }),
     );
@@ -2410,8 +2476,8 @@ let objectMaxSlipSpeed = 0;
     const edges = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.014, 0.014, 1, 6),
       new THREE.MeshStandardMaterial({
-      color: isGoal ? 0xd1ffdc : 0xbfefff,
-emissive: isGoal ? 0x58e88b : 0x79dcff,
+        color: isGoal ? 0xd1ffdc : 0xbfefff,
+        emissive: isGoal ? 0x58e88b : 0x79dcff,
         emissiveIntensity: 0.45,
       }),
       points.count / 2,
@@ -2443,12 +2509,119 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     return cartridge;
   }
 
-  createRoom1TutorialMarker({
+  // ==========================================
+  // СКРЫТЫЕ ПУНКТИРНЫЕ РЁБРА КРИСТАЛЛА
+  // ==========================================
+
+  createOccludedCrystalEdges(marker) {
+    const crystal = marker.children[0];
+
+    if (!crystal?.geometry) return null;
+
+    const edgeGeometry = new THREE.EdgesGeometry(crystal.geometry);
+
+    const points = edgeGeometry.getAttribute("position");
+
+    // ========================================
+    // НАСТРОЙКИ ПУНКТИРА
+    // ========================================
+
+    const dashLength = 0.075;
+    const gapLength = 0.045;
+    const thickness = 0.012;
+
+    const start = new THREE.Vector3();
+    const end = new THREE.Vector3();
+    const direction = new THREE.Vector3();
+
+    const up = new THREE.Vector3(0, 1, 0);
+    const segment = new THREE.Object3D();
+
+    const matrices = [];
+
+    // Разделяем каждое ребро
+    // на отдельные короткие штрихи.
+
+    for (let i = 0; i < points.count; i += 2) {
+      start.fromBufferAttribute(points, i);
+      end.fromBufferAttribute(points, i + 1);
+
+      direction.subVectors(end, start);
+
+      const length = direction.length();
+
+      direction.normalize();
+
+      for (let offset = 0; offset < length; offset += dashLength + gapLength) {
+        const currentLength = Math.min(dashLength, length - offset);
+
+        segment.position
+          .copy(start)
+          .addScaledVector(direction, offset + currentLength / 2);
+
+        segment.scale.set(1, currentLength, 1);
+
+        segment.quaternion.setFromUnitVectors(up, direction);
+
+        segment.updateMatrix();
+
+        matrices.push(segment.matrix.clone());
+      }
+    }
+
+    edgeGeometry.dispose();
+
+    // ========================================
+    // МАТЕРИАЛ СКРЫТЫХ РЁБЕР
+    // ========================================
+
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xffdf85,
+
+      transparent: true,
+      opacity: 0.65,
+
+      depthTest: true,
+      depthWrite: false,
+
+      depthFunc: THREE.GreaterDepth,
+
+      toneMapped: false,
+    });
+
+    const dashedEdges = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(thickness, thickness, 1, 6),
+
+      material,
+
+      matrices.length,
+    );
+
+    matrices.forEach((matrix, index) => {
+      dashedEdges.setMatrixAt(index, matrix);
+    });
+
+    dashedEdges.instanceMatrix.needsUpdate = true;
+
+    dashedEdges.name = "OccludedCrystalEdges";
+
+    dashedEdges.renderOrder = 10;
+    dashedEdges.visible = false;
+
+    dashedEdges.userData.skipWallMaterialUpdate = true;
+
+    marker.add(dashedEdges);
+
+    return dashedEdges;
+  }
+
+   createRoomMarker({
+    parent = this.currentRoomGroup,
     x,
     z,
     surfaceY = this.floorY,
     type = "collect",
-        powerHalo = false,
+    powerHalo = false,
     cartridge = false,
   }) {
     const isGoal = type === "goal";
@@ -2456,7 +2629,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     const playerRadius = CONFIG.PLAYER.RADIUS || 1.5;
     let marker;
 
-            if (powerHalo) {
+    if (powerHalo) {
       marker = new THREE.Group();
       const height = (CONFIG.PLAYER.RADIUS || 1.5) * 2;
 
@@ -2525,7 +2698,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
       marker.position.set(x, surfaceY + 0.03, z);
     } else if (cartridge) {
       marker = this.createRoom1TutorialCartridge(isGoal);
-        const cartridgeScale = 1.9;
+      const cartridgeScale = 1.9;
       marker.scale.setScalar(cartridgeScale);
 
       const baseY =
@@ -2559,17 +2732,22 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     marker.userData.collected = false;
     marker.userData.skipWallMaterialUpdate = true;
 
-    this.ensureRoom1TutorialGroup().add(marker);
+     parent.add(marker);
     return marker;
   }
 
-      ensureRoom1TutorialPowerDisk(corners) {
+  createRoom1TutorialMarker(options) {
+    return this.createRoomMarker({
+      ...options,
+      parent: this.ensureRoom1TutorialGroup(),
+    });
+  }
+  ensureRoom1TutorialPowerDisk(corners) {
     if (this.room1TutorialPowerDisk) return;
 
     const disk = new THREE.Group();
     disk.position.set(0, this.floorY, 30);
     this.currentRoomGroup.add(disk);
-
 
     const addDiskLayer = (radius, topY, color, metalness) => {
       const layer = new THREE.Mesh(
@@ -2583,7 +2761,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     addDiskLayer(2.07, 0.035, 0x343c42, 0.25);
     addDiskLayer(1.98, 0.045, 0xd6dbe0, 0.45);
     addDiskLayer(0.58, 0.05, 0x505960, 0.25);
-        const bevel = new THREE.Mesh(
+    const bevel = new THREE.Mesh(
       new THREE.TorusGeometry(1.99, 0.035, 8, 64),
       new THREE.MeshStandardMaterial({
         color: 0x899aa5,
@@ -2605,7 +2783,10 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     }
 
     const buttonGlowMap = new THREE.DataTexture(
-      glowPixels, 1, glowRows, THREE.RGBAFormat,
+      glowPixels,
+      1,
+      glowRows,
+      THREE.RGBAFormat,
     );
     buttonGlowMap.minFilter = THREE.LinearFilter;
     buttonGlowMap.magFilter = THREE.LinearFilter;
@@ -2629,7 +2810,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     lens.position.y = 0.05;
     disk.add(lens);
 
-       const dashes = corners.map(({ x, z }) => {
+    const dashes = corners.map(({ x, z }) => {
       const direction = new THREE.Vector2(
         x - disk.position.x,
         z - disk.position.z,
@@ -2649,7 +2830,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
       slot.position.copy(dash.position);
       slot.position.y = 0.049;
       slot.rotation.y = dash.rotation.y;
-           const light = new THREE.PointLight(0xffffff, 0, 0.9, 2);
+      const light = new THREE.PointLight(0xffffff, 0, 0.9, 2);
       light.position.copy(dash.position);
       light.position.y += 0.204;
       light.castShadow = false;
@@ -2685,45 +2866,63 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
 
     const off = new THREE.Color(0x48565f);
     const on = new THREE.Color(0x9de8ff);
-    this.room1TutorialPowerRoutes = this.room1TutorialMarkers.map((marker, index) => {
-      const { x, z } = marker.position;
-      const { dash } = dashes.find((item) => item.x === x && item.z === z);
-      const delta = new THREE.Vector2(x - disk.position.x, z - disk.position.z);
-      const distance = delta.length();
-      const direction = delta.normalize();
+    this.room1TutorialPowerRoutes = this.room1TutorialMarkers.map(
+      (marker, index) => {
+        const { x, z } = marker.position;
+        const { dash } = dashes.find((item) => item.x === x && item.z === z);
+        const delta = new THREE.Vector2(
+          x - disk.position.x,
+          z - disk.position.z,
+        );
+        const distance = delta.length();
+        const direction = delta.normalize();
 
-      const pad = step === 2
-        ? this.room1TutorialPlatforms[index].mesh
-        : this.currentRoomGroup.children.find((child) =>
-            child.userData.isRoom1FloorInset &&
-            child.position.x === x && child.position.z === z,
-          );
-      const rim = pad?.userData.stage4RimMaterial;
+        const pad =
+          step === 2
+            ? this.room1TutorialPlatforms[index].mesh
+            : this.currentRoomGroup.children.find(
+                (child) =>
+                  child.userData.isRoom1FloorInset &&
+                  child.position.x === x &&
+                  child.position.z === z,
+              );
+        const rim = pad?.userData.stage4RimMaterial;
 
-
-      const nearPad = distance - 2.25 /
-        Math.max(Math.abs(direction.x), Math.abs(direction.y)) - 0.22;
-      const nearDisk = 2.24;
-      const count = Math.max(1, Math.floor((nearPad - nearDisk) / 0.26) + 1);
+        const nearPad =
+          distance -
+          2.25 / Math.max(Math.abs(direction.x), Math.abs(direction.y)) -
+          0.22;
+        const nearDisk = 2.24;
+        const count = Math.max(1, Math.floor((nearPad - nearDisk) / 0.26) + 1);
         const dots = new THREE.InstancedMesh(
-        new THREE.SphereGeometry(0.065, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2)
-          .scale(1, 0.28, 1),
-        new THREE.MeshBasicMaterial(),
-        count,
-      );
+          new THREE.SphereGeometry(
+            0.065,
+            12,
+            6,
+            0,
+            Math.PI * 2,
+            0,
+            Math.PI / 2,
+          ).scale(1, 0.28, 1),
+          new THREE.MeshBasicMaterial(),
+          count,
+        );
 
-      const haloGeometry = new THREE.PlaneGeometry(0.48, 0.48);
-      haloGeometry.rotateX(-Math.PI / 2);
-      const glow = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
-      haloGeometry.setAttribute("ledGlow", glow);
+        const haloGeometry = new THREE.PlaneGeometry(0.48, 0.48);
+        haloGeometry.rotateX(-Math.PI / 2);
+        const glow = new THREE.InstancedBufferAttribute(
+          new Float32Array(count),
+          1,
+        );
+        haloGeometry.setAttribute("ledGlow", glow);
 
-      const halos = new THREE.InstancedMesh(
-        haloGeometry,
-        new THREE.ShaderMaterial({
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          vertexShader: `
+        const halos = new THREE.InstancedMesh(
+          haloGeometry,
+          new THREE.ShaderMaterial({
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            vertexShader: `
             attribute float ledGlow;
             varying vec2 glowUv;
             varying float glowStrength;
@@ -2735,7 +2934,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
                 instanceMatrix * vec4(position, 1.0);
             }
           `,
-          fragmentShader: `
+            fragmentShader: `
             varying vec2 glowUv;
             varying float glowStrength;
 
@@ -2745,33 +2944,34 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
               gl_FragColor = vec4(0.22, 0.66, 1.0, glowStrength * fade * fade);
             }
           `,
-        }),
-        count,
-      );
+          }),
+          count,
+        );
 
-      const matrix = new THREE.Matrix4();
-      for (let i = 0; i < count; i++) {
-        const fraction = i / Math.max(1, count - 1);
-        const radius = THREE.MathUtils.lerp(nearPad, nearDisk, fraction);
-        const x = direction.x * radius;
-        const z = direction.y * radius;
+        const matrix = new THREE.Matrix4();
+        for (let i = 0; i < count; i++) {
+          const fraction = i / Math.max(1, count - 1);
+          const radius = THREE.MathUtils.lerp(nearPad, nearDisk, fraction);
+          const x = direction.x * radius;
+          const z = direction.y * radius;
 
-        matrix.makeTranslation(x, 0.045, z);
-        dots.setMatrixAt(i, matrix);
-        dots.setColorAt(i, off);
+          matrix.makeTranslation(x, 0.045, z);
+          dots.setMatrixAt(i, matrix);
+          dots.setColorAt(i, off);
 
-        matrix.makeTranslation(x, 0.044, z);
-        halos.setMatrixAt(i, matrix);
-      }
+          matrix.makeTranslation(x, 0.044, z);
+          halos.setMatrixAt(i, matrix);
+        }
 
-            dots.computeBoundingSphere();
-      dots.count = 0;
-            floorLights.add(dots, halos);
+        dots.computeBoundingSphere();
+        dots.count = 0;
+        floorLights.add(dots, halos);
 
-      const route = { rim, dash, dots, glow, on, time: null, lit: 0 };
-      marker.userData.powerRoute = route;
-      return route;
-    });
+        const route = { rim, dash, dots, glow, on, time: null, lit: 0 };
+        marker.userData.powerRoute = route;
+        return route;
+      },
+    );
   }
 
   updateRoom1TutorialPowerDisk(dt) {
@@ -2817,7 +3017,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     return ready;
   }
 
-    setRoom1TutorialPowerDownProgress(progress) {
+  setRoom1TutorialPowerDownProgress(progress) {
     const routes = this.room1TutorialPowerRoutes ?? [];
     const lens = this.room1TutorialGoal?.userData.powerLensMaterial;
     if (lens) lens.emissiveIntensity = 0;
@@ -2916,8 +3116,7 @@ emissive: isGoal ? 0x58e88b : 0x79dcff,
     const mesh = new THREE.Group();
     mesh.name = "Room1_TutorialStepPlatform";
     mesh.position.set(x, startY, z);
-mesh.userData.stage4RimMaterial = rimMat;
-
+    mesh.userData.stage4RimMaterial = rimMat;
 
     const core = new THREE.Mesh(
       new THREE.BoxGeometry(width, height, depth),
@@ -3006,11 +3205,18 @@ mesh.userData.stage4RimMaterial = rimMat;
 
       body.position.set(x, startY, z);
 
- this.world.addBody(body);
-      body.userData = {
-        surfaceMaterial: "ceramic",
-        topSurfaceMaterial: "rubber",
-      };
+      this.world.addBody(body);
+body.userData = {
+  surfaceMaterial: "ceramic",
+  topSurfaceMaterial: "rubber_platform",
+
+  acousticRim: {
+    halfX: width / 2,
+    halfZ: depth / 2,
+    rimWidth: 0.24,
+    material: "metal_floor",
+  },
+};
       this.room1TutorialBodies.push(body);
     }
 
@@ -3041,7 +3247,7 @@ mesh.userData.stage4RimMaterial = rimMat;
     return platform;
   }
 
-    createRoom1TutorialStage4Goal() {
+  createRoom1TutorialStage4Goal() {
     const { mesh: disk } = this.room1TutorialPowerDisk;
     const goal = this.createRoom1TutorialMarker({
       x: disk.position.x,
@@ -3055,14 +3261,33 @@ mesh.userData.stage4RimMaterial = rimMat;
     this.room1TutorialGoal = goal;
   }
 
-  setRoom1TutorialStage4GoalActive(active) {
-    const goal = this.room1TutorialGoal;
-    goal.visible = active;
-    goal.userData.active = active;
-    if (!active) goal.userData.powerHaloTime.value = 0;
+ setRoom1TutorialStage4GoalActive(active) {
+  const goal = this.room1TutorialGoal;
 
-    this.room1TutorialPowerDisk.lensMaterial.emissiveIntensity = active ? 0.8 : 0;
+  if (!goal) return;
+
+  const wasVisible = goal.visible;
+
+  goal.visible = active;
+  goal.userData.active = active;
+
+  if (!active) {
+    goal.userData.powerHaloTime.value = 0;
   }
+
+  this.room1TutorialPowerDisk.lensMaterial.emissiveIntensity =
+    active ? 0.8 : 0;
+
+  // Звук при появлении пламени.
+
+  if (active && !wasVisible) {
+
+    audioManager.playFlameSpawn(
+      goal.getWorldPosition(new THREE.Vector3())
+    );
+
+  }
+}
 
   setRoom1TutorialPlatformProgress(platform, progress) {
     if (!platform?.mesh || !platform?.body) {
@@ -3110,12 +3335,12 @@ mesh.userData.stage4RimMaterial = rimMat;
 
     platform.body.aabbNeedsUpdate = true;
     if (platform.kind === "stage4Border") {
-  platform.body.collisionResponse = rawT > 0;
-}
+      platform.body.collisionResponse = rawT > 0;
+    }
 
     // Если маркер связан с этой платформой —
     // он едет вместе с ней.
-       if (platform.marker) {
+    if (platform.marker) {
       const marker = platform.marker;
       const surfaceY = position.y + (platform.topOffsetY ?? 0);
       const triggerY = surfaceY + (CONFIG.PLAYER.RADIUS || 1.5);
@@ -3134,7 +3359,7 @@ mesh.userData.stage4RimMaterial = rimMat;
       }
 
       marker.userData.triggerY = triggerY;
-            if (platform.kind === "stage5Shelf" && hover) {
+      if (platform.kind === "stage5Shelf" && hover) {
         const ready = rawT === 1 && !marker.userData.collected;
         marker.visible = ready;
         marker.userData.active = ready;
@@ -3142,7 +3367,7 @@ mesh.userData.stage4RimMaterial = rimMat;
     }
   }
 
-    createRoom1Stage3NicheIndicator(shelf) {
+  createRoom1Stage3NicheIndicator(shelf) {
     const niche = shelf.stage3Niche;
     if (!niche) return null;
 
@@ -3196,7 +3421,7 @@ mesh.userData.stage4RimMaterial = rimMat;
         (inward.z > 0 ? bounds.max.z : bounds.min.z) + inward.z * 0.04;
     }
 
-      const parent = finish
+    const parent = finish
       ? this.ensureRoom1TutorialGroup()
       : this.currentRoomGroup;
     parent.add(indicator);
@@ -3230,7 +3455,7 @@ mesh.userData.stage4RimMaterial = rimMat;
     const housing = new THREE.MeshBasicMaterial({ color: 0x29343d });
     const led = new THREE.MeshBasicMaterial({ color: 0x48565f });
 
-       addBar(dashWidth + 0.10, 0.24, 0, y, 0, housing);
+    addBar(dashWidth + 0.1, 0.24, 0, y, 0, housing);
     addBar(dashWidth, 0.13, 0, y, 0.018, led);
     return led;
   }
@@ -3360,12 +3585,12 @@ mesh.userData.stage4RimMaterial = rimMat;
     body.position.set(startX, centerY, startZ);
 
     this.addBody(body);
-body.userData = { surfaceMaterial: "ceramic" };
+   body.userData = { surfaceMaterial: "ceramic_shelf" };
     const shelf = {
       mesh,
       body,
 
-            stage3Niche: this.room1Stage3Modules?.get(moduleId) ?? null,
+      stage3Niche: this.room1Stage3Modules?.get(moduleId) ?? null,
       holderAssembly: moduleId
         ? (this.room1Stage3Modules?.get(moduleId)?.userData.holderAssembly ??
           null)
@@ -3413,7 +3638,7 @@ body.userData = { surfaceMaterial: "ceramic" };
         role: "route",
       });
       shelf.stage3ShelfIndex = index;
-            shelf.stage3Indicator = this.createRoom1Stage3NicheIndicator(shelf);
+      shelf.stage3Indicator = this.createRoom1Stage3NicheIndicator(shelf);
     });
 
     if (finishConfig) {
@@ -3429,94 +3654,190 @@ body.userData = { surfaceMaterial: "ceramic" };
     }
   }
 
-createRoom1Floor(roomWidth, roomDepth) {
-  const halfX = roomWidth / 2;
-  const halfZ = roomDepth / 2;
-  const innerX = halfX - ROOM1_STAGE4_BORDER_WIDTH;
-  const innerZ = halfZ - ROOM1_STAGE4_BORDER_WIDTH;
+  createRoom1Floor(roomWidth, roomDepth) {
+    const halfX = roomWidth / 2;
+    const halfZ = roomDepth / 2;
+    const innerX = halfX - ROOM1_STAGE4_BORDER_WIDTH;
+    const innerZ = halfZ - ROOM1_STAGE4_BORDER_WIDTH;
 
-  const floor = this.addTiledWall(
-    innerX * 2,
-    innerZ * 2,
-    new THREE.Vector3(0, this.floorY, 30),
-    new THREE.Vector3(-Math.PI / 2, 0, 0),
-  );
+    const floor = this.addTiledWall(
+      innerX * 2,
+      innerZ * 2,
+      new THREE.Vector3(0, this.floorY, 30),
+      new THREE.Vector3(-Math.PI / 2, 0, 0),
+    );
 
-  const borderPanels = [
-    [-halfX, -innerX, -halfZ, halfZ],
-    [innerX, halfX, -halfZ, halfZ],
-    [-innerX, innerX, -halfZ, -innerZ],
-    [-innerX, innerX, innerZ, halfZ],
-  ];
+    const borderPanels = [
+      [-halfX, -innerX, -halfZ, halfZ],
+      [innerX, halfX, -halfZ, halfZ],
+      [-innerX, innerX, -halfZ, -innerZ],
+      [-innerX, innerX, innerZ, halfZ],
+    ];
+
+  
+    // ==========================================
+// МЕТАЛЛИЧЕСКАЯ ПОВЕРХНОСТЬ ПОЛА ROOM 1
+// ==========================================
+
+floor.material.map = floorMetalColorTex;
+floor.material.normalMap = floorMetalNormalTex;
+floor.material.roughnessMap = floorMetalRoughTex;
+
+floor.material.color.setHex(0xffffff);
+
+floor.material.metalness = 0.25;
+floor.material.roughness = 0.85;
+
+floor.material.normalScale.set(0.15, 0.15);
+
+floor.material.needsUpdate = true;
+
+floor.userData.skipWallMaterialUpdate = true;
 
   this.createRoom1TutorialStage4Border(borderPanels, floor.material);
-}
- 
-createRoom1TutorialStage4Border(borderPanels, floorMaterial) {
-  const rise = 1.25;
- const height = rise + 0.05;
-  const startY = this.floorY - height / 2;
-  const targetY = startY + rise;
-  const names = ["Left", "Right", "Front", "Back"];
+  }
 
- this.room1TutorialStage4Borders = borderPanels.map(
-    ([x0, x1, z0, z1], index) => {
-      const width = x1 - x0;
-      const depth = z1 - z0;
-      const x = (x0 + x1) / 2;
-      const z = 30 + (z0 + z1) / 2;
+  createRoom1TutorialStage4Border(borderPanels, floorMaterial) {
+    const rise = 1.25;
+    const height = rise + 0.05;
+    const startY = this.floorY - height / 2;
+    const targetY = startY + rise;
+    const names = ["Left", "Right", "Front", "Back"];
+
+    this.room1TutorialStage4Borders = borderPanels.map(
+      ([x0, x1, z0, z1], index) => {
+        const width = x1 - x0;
+        const depth = z1 - z0;
+        const x = (x0 + x1) / 2;
+        const z = 30 + (z0 + z1) / 2;
 
      const geometry = new THREE.BoxGeometry(width, height, depth);
 const positions = geometry.getAttribute("position");
 const normals = geometry.getAttribute("normal");
-const colors = [];
+const uv = geometry.getAttribute("uv");
+
+const innerHalfSize = 15 - ROOM1_STAGE4_BORDER_WIDTH;
+
+// ==========================================
+// НЕПРЕРЫВНЫЕ UV-КООРДИНАТЫ БОРДЮРА
+// ==========================================
 
 for (let i = 0; i < positions.count; i++) {
-  const normal = index < 2 ? normals.getX(i) : normals.getZ(i);
-  const inwardSign = index % 2 === 0 ? 1 : -1;
-  const facesGroove = normal * inwardSign > 0.5;
 
-  const depthFromTop = 0.5 - positions.getY(i) / height;
-  const shade = facesGroove ? 0.96 - 0.62 * depthFromTop : 1;
-  colors.push(shade, shade, shade);
+  const worldX = x + positions.getX(i);
+  const worldZ = z + positions.getZ(i);
+  const localY = positions.getY(i) + height / 2;
+
+  if (Math.abs(normals.getY(i)) > 0.5) {
+
+    // Горизонтальные поверхности.
+    // Совпадают с UV основного пола.
+
+    uv.setXY(
+      i,
+      worldX + innerHalfSize,
+      30 + innerHalfSize - worldZ
+    );
+
+  } else if (Math.abs(normals.getX(i)) > 0.5) {
+
+    // Боковины вдоль оси Z.
+
+    uv.setXY(i, -worldZ, localY);
+
+  } else {
+
+    // Боковины вдоль оси X.
+
+    uv.setXY(i, worldX, localY);
+
+  }
 }
 
-geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-const material = floorMaterial.clone();
-material.vertexColors = true;
-const mesh = new THREE.Mesh(geometry, material);
-      mesh.name = `Room1_TutorialStage4Border_${names[index]}`;
-      mesh.position.set(x, startY, z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.userData.skipWallMaterialUpdate = true;
-      this.registerMesh(mesh);
+uv.needsUpdate = true;
 
-      const body = new CANNON.Body({
-        mass: 0,
-        material: this.matStandard,
-        collisionResponse: false,
-      });
-      body.addShape(
-        new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)),
-      );
-      body.position.set(x, startY, z);
-      body.userData = { isRoom1Stage4Border: true };
-      this.addBody(body);
+const colors = [];
 
-      return {
-        mesh,
-        body,
-        startPosition: new THREE.Vector3(x, startY, z),
-        targetPosition: new THREE.Vector3(x, targetY, z),
-        topOffsetY: height / 2,
-        marker: null,
-        kind: "stage4Border",
-        role: "border",
-      };
-    },
-  );
-}
+        for (let i = 0; i < positions.count; i++) {
+          const normal = index < 2 ? normals.getX(i) : normals.getZ(i);
+          const inwardSign = index % 2 === 0 ? 1 : -1;
+          const facesGroove = normal * inwardSign > 0.5;
+
+          const depthFromTop = 0.5 - positions.getY(i) / height;
+          const shade = facesGroove ? 0.98 - 0.20 * depthFromTop : 1;
+          colors.push(shade, shade, shade);
+        }
+
+        geometry.setAttribute(
+          "color",
+          new THREE.Float32BufferAttribute(colors, 3),
+        );
+      // ==========================================
+// МАТЕРИАЛЫ ПОДЪЁМНОГО БОРДЮРА
+// ==========================================
+
+// Верхняя поверхность идентична полу.
+
+const topMaterial = floorMaterial.clone();
+topMaterial.vertexColors = false;
+
+// Более тёмный металлический корпус.
+
+const sideMaterial = floorMaterial.clone();
+
+sideMaterial.color.setHex(0xe0e4e7);
+sideMaterial.metalness = 0.30;
+sideMaterial.roughness = 0.65;
+sideMaterial.normalScale.set(0.15, 0.15);
+
+sideMaterial.vertexColors = true;
+
+// Порядок граней BoxGeometry:
+// +X, -X, +Y, -Y, +Z, -Z.
+
+const mesh = new THREE.Mesh(geometry, [
+  sideMaterial,
+  sideMaterial,
+  topMaterial,
+  sideMaterial,
+  sideMaterial,
+  sideMaterial,
+]);
+        mesh.name = `Room1_TutorialStage4Border_${names[index]}`;
+        mesh.position.set(x, startY, z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData.skipWallMaterialUpdate = true;
+        this.registerMesh(mesh);
+
+        const body = new CANNON.Body({
+          mass: 0,
+          material: this.matStandard,
+          collisionResponse: false,
+        });
+        body.addShape(
+          new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)),
+        );
+        body.position.set(x, startY, z);
+body.userData = {
+  isRoom1Stage4Border: true,
+  surfaceMaterial: "metal_floor"
+};
+        this.addBody(body);
+
+        return {
+          mesh,
+          body,
+          startPosition: new THREE.Vector3(x, startY, z),
+          targetPosition: new THREE.Vector3(x, targetY, z),
+          topOffsetY: height / 2,
+          marker: null,
+          kind: "stage4Border",
+          role: "border",
+        };
+      },
+    );
+  }
 
   createRoom1TutorialStage5Shelf({
     name,
@@ -3658,11 +3979,18 @@ const mesh = new THREE.Mesh(geometry, material);
 
     body.position.set(x, centerY, startZ);
 
-this.world.addBody(body);
-    body.userData = {
-      surfaceMaterial: "ceramic",
-      topSurfaceMaterial: "rubber",
-    };
+    this.world.addBody(body);
+   body.userData = {
+  surfaceMaterial: "ceramic",
+  topSurfaceMaterial: "rubber_platform",
+
+  acousticRim: {
+    halfX: width / 2,
+    halfZ: depth / 2,
+    rimWidth: 0.24,
+    material: "metal_floor",
+  },
+};
     this.room1TutorialBodies.push(body);
 
     const shelf = {
@@ -3695,7 +4023,7 @@ this.world.addBody(body);
 
     const upperTopY = this.floorY + 8.5;
 
-     const lowerLeft = this.createRoom1TutorialStage5Shelf({
+    const lowerLeft = this.createRoom1TutorialStage5Shelf({
       name: "LowerLeft",
       x: -9.25,
       topY: lowerTopY,
@@ -3733,7 +4061,7 @@ this.world.addBody(body);
       surfaceY: lowerLeft.targetPosition.y + lowerLeft.topOffsetY,
 
       type: "collect",
-            cartridge: true,
+      cartridge: true,
     });
 
     lowerLeftMarker.visible = true;
@@ -3756,7 +4084,7 @@ this.world.addBody(body);
       surfaceY: lowerRight.targetPosition.y + lowerRight.topOffsetY,
 
       type: "collect",
-            cartridge: true,
+      cartridge: true,
     });
 
     lowerRightMarker.visible = true;
@@ -3778,7 +4106,7 @@ this.world.addBody(body);
 
       surfaceY: upperCenter.targetPosition.y + upperCenter.topOffsetY,
 
-            type: "goal",
+      type: "goal",
       powerHalo: true,
     });
 
@@ -3790,7 +4118,7 @@ this.world.addBody(body);
     upperMarker.userData.stage5Role = "upper";
 
     upperCenter.marker = upperMarker;
-        this.room1TutorialGoal = upperMarker;
+    this.room1TutorialGoal = upperMarker;
 
     this.room1TutorialMarkers.push(upperMarker);
 
@@ -3804,7 +4132,6 @@ this.world.addBody(body);
 
     zoneId = "red",
     zoneColor = 0xf0a08c,
-    
 
     cubeId = "blue",
     cubeColor = 0x6f98d8,
@@ -3812,7 +4139,6 @@ this.world.addBody(body);
     const zoneSize = 4.5;
     const cubeSize = 3.5;
 
-   
     // ==========================================
     // STAGE 4 — ЦЕНТРЫ ПОСТОЯННЫХ ПЛАТФОРМ
     // ==========================================
@@ -3840,19 +4166,16 @@ this.world.addBody(body);
       z = frontZ;
     }
 
-
-
-       const floorInset = this.currentRoomGroup.children.find(
+    const floorInset = this.currentRoomGroup.children.find(
       (child) =>
         child.userData.isRoom1FloorInset &&
         Math.abs(child.position.x - x) < 0.01 &&
         Math.abs(child.position.z - z) < 0.01,
     );
     const rimMaterial = floorInset?.userData.stage4RimMaterial;
-      const disk = this.room1TutorialPowerDisk;
-       const { dash, light: dashLight } = disk.dashes.find(
-      (item) => item.x === x && item.z === z,
-    ) ?? {};
+    const disk = this.room1TutorialPowerDisk;
+    const { dash, light: dashLight } =
+      disk.dashes.find((item) => item.x === x && item.z === z) ?? {};
 
     const targetColor = new THREE.Color(zoneColor);
     let dashLens = null;
@@ -3861,11 +4184,11 @@ this.world.addBody(body);
       dashLens = new THREE.Mesh(
         dash.geometry.clone(),
         new THREE.MeshStandardMaterial({
-          color: targetColor.clone().multiplyScalar(0.40),
-                    emissive: targetColor,
+          color: targetColor.clone().multiplyScalar(0.4),
+          emissive: targetColor,
           emissiveIntensity: 0,
           roughness: 0.32,
-          metalness: 0.10,
+          metalness: 0.1,
           transparent: true,
           opacity: 0,
           depthWrite: false,
@@ -3876,7 +4199,7 @@ this.world.addBody(body);
       dashLens.rotation.copy(dash.rotation);
       dashLens.visible = false;
 
-        dashLight.color.setHex(zoneColor);
+      dashLight.color.setHex(zoneColor);
       dashLight.intensity = 0;
       this.ensureRoom1TutorialGroup().add(dashLens);
     }
@@ -3888,7 +4211,7 @@ this.world.addBody(body);
       targetColor,
       rimMaterial,
       rimBaseColor: rimMaterial?.color.clone(),
-         dashLens,
+      dashLens,
       dashLight,
       rimIdleColor: new THREE.Color(0xaab5bc).lerp(targetColor, 0.38),
       occupiedByCorrectCube: false,
@@ -3896,9 +4219,6 @@ this.world.addBody(body);
       confirmedAt: null,
       activationProgress: 0,
     };
-
-
-
 
     this.room1TutorialStage4TestPlatform = zone;
 
@@ -4013,7 +4333,7 @@ this.world.addBody(body);
       { x: 8.75, z: 38.75 },
     ];
 
-        this.ensureRoom1TutorialPowerDisk(corners); 
+    this.ensureRoom1TutorialPowerDisk(corners);
 
     // ==========================================
     // ЭТАП 1
@@ -4051,7 +4371,7 @@ this.world.addBody(body);
           // в постоянную группу комнаты.
           this.currentRoomGroup.add(inset.mesh);
 
-       const insetBody = new CANNON.Body({
+          const insetBody = new CANNON.Body({
             mass: 0,
             material: this.matStandard,
           });
@@ -4059,20 +4379,27 @@ this.world.addBody(body);
             new CANNON.Box(new CANNON.Vec3(4.5 / 2, 1.6 / 2, 4.5 / 2)),
           );
           insetBody.position.set(corner.x, inset.startY + 0.02, corner.z);
-          insetBody.userData = {
-            surfaceMaterial: "ceramic",
-            topSurfaceMaterial: "rubber",
-          };
+         insetBody.userData = {
+  surfaceMaterial: "ceramic",
+  topSurfaceMaterial: "rubber_platform",
+
+  acousticRim: {
+    halfX: 4.5 / 2,
+    halfZ: 4.5 / 2,
+    rimWidth: 0.24,
+    material: "metal_floor",
+  },
+};
           this.addBody(insetBody);
           this.room1Stage1InsetBodies.push(insetBody);
         }
 
-               const marker = this.createRoom1TutorialMarker({
+        const marker = this.createRoom1TutorialMarker({
           x: corner.x,
           z: corner.z,
           surfaceY: this.floorY,
           type: "collect",
-           cartridge: true,
+          cartridge: true,
         });
 
         this.room1TutorialMarkers.push(marker);
@@ -4117,7 +4444,7 @@ this.world.addBody(body);
           cartridge: true,
         });
 
-                marker.visible = false;
+        marker.visible = false;
 
         // Связываем маркер с его платформой.
         platform.marker = marker;
@@ -4130,8 +4457,14 @@ this.world.addBody(body);
     // ЭТАП 3
     // МАРШРУТ ПО ВЫДВИЖНЫМ ПОЛКАМ
     // ==========================================
-    else if (step === 3) {
+       else if (step === 3) {
       // Ступени Stage 2 опустились.
+      // Возвращаем физические тела постоянных площадок.
+      for (const body of this.room1Stage1InsetBodies) {
+        body.position.y = this.floorY - 1.6 / 2 + 0.02;
+        body.aabbNeedsUpdate = true;
+      }
+
       // Снова показываем постоянные площадки в полу.
       for (const child of this.currentRoomGroup.children) {
         if (child.userData.isRoom1FloorInset) {
@@ -4168,13 +4501,13 @@ this.world.addBody(body);
           z: shelf.targetPosition.z,
           surfaceY: shelf.targetPosition.y + shelf.topOffsetY,
           type: "collect",
-                    cartridge: true,
+          cartridge: true,
         });
 
         marker.visible = false;
         marker.userData.active = false;
         marker.userData.stage3ShelfIndex = index;
-                      marker.userData.stage3Indicator = shelf.stage3Indicator;
+        marker.userData.stage3Indicator = shelf.stage3Indicator;
 
         shelf.marker = marker;
         this.room1TutorialMarkers.push(marker);
@@ -4185,7 +4518,7 @@ this.world.addBody(body);
       // ==========================================
 
       const finishShelf = this.room1TutorialStage3FinishShelf;
-            const showFinishOutline = true;
+      const showFinishOutline = true;
       if (showFinishOutline) {
         this.createRoom1Stage3NicheIndicator(finishShelf);
       }
@@ -4201,24 +4534,21 @@ this.world.addBody(body);
         surfaceY: finishShelf.targetPosition.y + finishShelf.topOffsetY,
 
         type: "goal",
-                powerHalo: true,
+        powerHalo: true,
       });
 
       goal.visible = false;
       goal.userData.active = false;
 
-  
-
       this.room1TutorialGoal = goal;
       // Бордюр этапа 4 уже существует,
       // но пока полностью спрятан под полом.
-     
+
       this.createRoom1TutorialStage4TestPlatform({
         corner: "backRight",
 
         zoneId: "red",
         zoneColor: 0xdc534b,
-        
 
         cubeId: "blue",
         cubeColor: 0x6f98d8,
@@ -4229,7 +4559,6 @@ this.world.addBody(body);
 
         zoneId: "blue",
         zoneColor: 0x4f8fe9,
-        
 
         cubeId: "green",
         cubeColor: 0x8fd19e,
@@ -4240,7 +4569,6 @@ this.world.addBody(body);
 
         zoneId: "green",
         zoneColor: 0x49b575,
-       
 
         cubeId: "yellow",
         cubeColor: 0xf2cf6b,
@@ -4251,7 +4579,6 @@ this.world.addBody(body);
 
         zoneId: "yellow",
         zoneColor: 0xe6bf47,
-      
 
         cubeId: "red",
         cubeColor: 0xe98678,
@@ -4259,7 +4586,7 @@ this.world.addBody(body);
       return;
     }
 
-        if (step === 1 || step === 2) {
+    if (step === 1 || step === 2) {
       this.createRoom1TutorialPowerDisk(step);
       return;
     }
@@ -4293,12 +4620,13 @@ this.world.addBody(body);
 
   updateRoom1TutorialStage4ZoneVisual(zone, now) {
     const { rimMaterial, occupiedByCorrectCube, activationProgress } = zone;
-    const flash = zone.confirmedAt === null
-      ? 0
-      : Math.max(0, 1 - (now - zone.confirmedAt) / 400);
+    const flash =
+      zone.confirmedAt === null
+        ? 0
+        : Math.max(0, 1 - (now - zone.confirmedAt) / 400);
 
     if (rimMaterial) {
-            const rimColor = occupiedByCorrectCube
+      const rimColor = occupiedByCorrectCube
         ? zone.targetColor
         : zone.rimIdleColor;
 
@@ -4313,18 +4641,18 @@ this.world.addBody(body);
         : 0;
     }
 
-         if (zone.dashLens && zone.dashLight) {
+    if (zone.dashLens && zone.dashLight) {
       zone.dashLens.visible = activationProgress > 0;
       zone.dashLens.material.opacity = activationProgress;
-            zone.dashLens.material.emissiveIntensity = occupiedByCorrectCube
-        ? 0.60 * activationProgress
+      zone.dashLens.material.emissiveIntensity = occupiedByCorrectCube
+        ? 0.6 * activationProgress
         : 0;
 
       const phase = ((now - (zone.confirmedAt ?? now)) / 3000) * Math.PI * 2;
       const pulse = (1 - Math.cos(phase)) / 2;
 
       zone.dashLight.intensity = occupiedByCorrectCube
-        ? (0.10 + 0.12 * pulse) * activationProgress
+        ? (0.1 + 0.12 * pulse) * activationProgress
         : 0;
     }
   }
@@ -4337,7 +4665,8 @@ this.world.addBody(body);
     for (const zone of zones) {
       const cube = cubes.find((item) => item.id === zone.id && item.body);
       const halfSize = zone.size / 2;
-      const inside = cube &&
+      const inside =
+        cube &&
         Math.abs(cube.body.position.x - zone.x) <= halfSize &&
         Math.abs(cube.body.position.z - zone.z) <= halfSize;
 
@@ -4357,9 +4686,10 @@ this.world.addBody(body);
       this.updateRoom1TutorialStage4ZoneVisual(zone, now);
     }
 
-    return zones.length === 4 && zones.every((zone) => zone.occupiedByCorrectCube);
+    return (
+      zones.length === 4 && zones.every((zone) => zone.occupiedByCorrectCube)
+    );
   }
-
 
   activateRoom1TutorialStage4TestCube() {
     const cubes = this.room1TutorialStage4Cubes || [];
@@ -4476,7 +4806,10 @@ this.world.addBody(body);
 
     body.userData.allowDropImpactSound = true;
 
-   this.attachCubeImpactSound(body, { objectMaterial: "rubber", pitchMultiplier: 1.0 });
+    this.attachCubeImpactSound(body, {
+      objectMaterial: "rubber",
+      pitchMultiplier: 1.0,
+    });
 
     this.room1TutorialBodies.push(body);
 
@@ -4488,7 +4821,7 @@ this.world.addBody(body);
       disableEdgeSpinDamping: true,
       slideResistance: 0,
       impactTurnSensitivity: 0.4,
-soundMaterial: "rubber",
+      soundMaterial: "rubber",
       slideSound: true,
 
       rubberUntilSettled: true,
@@ -4500,14 +4833,26 @@ soundMaterial: "rubber",
     console.log("[ROOM 1] Stage 4 test cube dropped.");
   }
 
-  showRoom1TutorialGoal() {
-    const goal = this.room1TutorialGoal;
+ showRoom1TutorialGoal() {
+  const goal = this.room1TutorialGoal;
 
-    if (!goal) return;
+  if (!goal) return;
 
-    goal.visible = true;
-    goal.userData.active = true;
+  const wasVisible = goal.visible;
+
+  goal.visible = true;
+  goal.userData.active = true;
+
+  // Звук только при фактическом появлении.
+
+  if (!wasVisible) {
+
+    audioManager.playFlameSpawn(
+      goal.getWorldPosition(new THREE.Vector3())
+    );
+
   }
+}
 
   buildSecondRoom() {
     const roomW = 30;
@@ -5173,26 +5518,24 @@ soundMaterial: "rubber",
     body.sleepSpeedLimit = 0.03;
     body.sleepTimeLimit = 0.8;
 
- this.addBody(body);
-  this.attachCubeImpactSound(body, {
+    this.addBody(body);
+    this.attachCubeImpactSound(body, {
       objectMaterial: "metal",
       soundTag: "red_cube",
       pitchMultiplier: 0.95,
       minImpactSpeed: 0.9,
-    });;
+    });
 
     if (!this.pushableObjects) {
       this.pushableObjects = [];
     }
 
- 
     this.pushableObjects.push({
       mesh: marker,
       body,
       slideSound: true,
       soundMaterial: "red_cube",
     });
-
 
     // Сохраняем ссылку на кубик.
     // Потом по нему будем проверять активацию гнезда.
@@ -5202,7 +5545,7 @@ soundMaterial: "rubber",
     return { mesh: marker, body };
   }
 
- buildRoom2GoalShelfPhysics() {
+  buildRoom2GoalShelfPhysics() {
     const cfg = this.getRoom2GoalShelfConfig();
 
     const centerX = cfg.rightWallX - cfg.shelfD / 2;
@@ -5382,15 +5725,53 @@ soundMaterial: "rubber",
       return;
     }
 
+    // ==========================================
+// TEST — КУБ СРАЗУ В ЯЧЕЙКЕ ROOM 2
+// УДАЛИТЬ ПОСЛЕ ТЕСТИРОВАНИЯ
+// ==========================================
+
+const testRoom2 = false;
+
+if (testRoom2 && this.room2GoalMarkerBody) {
+  const cfg = this.getRoom2LeftWallSocketConfig();
+  const body = this.room2GoalMarkerBody;
+
+  body.position.set(
+    cfg.wallX - 1.25,
+    this.floorY + 0.45,
+    cfg.socketZ
+  );
+
+  body.quaternion.set(0, 0, 0, 1);
+  body.velocity.set(0, 0, 0);
+  body.angularVelocity.set(0, 0, 0);
+  body.aabbNeedsUpdate = true;
+  body.wakeUp();
+}
+
+// ==========================================
+// END TEST
+// ==========================================
+
     if (!this.isRoom2GoalCubeInSocket()) {
       return;
     }
-
     this.room2PuzzleSolved = true;
 
-    // Активируем дисплей
-    // финишного лифта.
-    this.activateExitElevator(2);
+    // Создаём пламя завершения головоломки.
+    const socket = this.getRoom2LeftWallSocketConfig();
+
+    this.room2CompletionFlame = this.createRoomMarker({
+     x: socket.wallX + 7.5,
+      z: socket.socketZ,
+      surfaceY: this.floorY,
+      type: "goal",
+      powerHalo: true,
+    });
+
+    audioManager?.playFlameSpawn(
+      this.room2CompletionFlame.position
+    );
 
     if (typeof this.onRoom2PuzzleSolved === "function") {
       this.onRoom2PuzzleSolved();
@@ -6239,6 +6620,73 @@ soundMaterial: "rubber",
     };
   }
 
+  // ==========================================
+  // ЭНЕРГЕТИЧЕСКАЯ ВОЛНА НА ДОРОЖКАХ ДВЕРИ
+  // ==========================================
+
+  setupDoorCircuitEnergyMaterial(material) {
+    if (!material) return;
+
+    const uniforms = {
+      uEnergyPosition: { value: -0.3 },
+      uEnergyStrength: { value: 0.0 },
+      uEnergyWidth: { value: 0.12 },
+    };
+
+    material.userData.energyUniforms = uniforms;
+
+    material.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, uniforms);
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <common>",
+        `
+        #include <common>
+
+        uniform float uEnergyPosition;
+        uniform float uEnergyStrength;
+        uniform float uEnergyWidth;
+        `,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <emissivemap_fragment>",
+        `
+        #include <emissivemap_fragment>
+
+        #ifdef USE_EMISSIVEMAP
+
+          float energyDistance = abs(
+            vEmissiveMapUv.y - uEnergyPosition
+          );
+
+          float energyWave = 1.0 - smoothstep(
+            0.0,
+            uEnergyWidth,
+            energyDistance
+          );
+
+          vec3 circuitMask = texture2D(
+            emissiveMap,
+            vEmissiveMapUv
+          ).rgb;
+
+          totalEmissiveRadiance +=
+            circuitMask *
+            vec3(0.48, 0.86, 1.0) *
+            energyWave *
+            uEnergyStrength;
+
+        #endif
+        `,
+      );
+    };
+
+    material.customProgramCacheKey = () => "elevator-circuit-energy-v1";
+
+    material.needsUpdate = true;
+  }
+
   createElevatorMaterials(style = this.getElevatorStyle()) {
     const wallGradientTexture = this.createElevatorWallGradientTexture();
     const circuitTextures = this.createElevatorDoorCircuitPngTextures();
@@ -6463,163 +6911,363 @@ soundMaterial: "rubber",
     };
   }
 
-  createElevatorLevelDisplayTexture(levelNumber = 1, label = "SECTOR") {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1024;
-    canvas.height = 320;
+  createElevatorLevelDisplayTexture(
+    levelNumber = 1,
+    label = "SECTOR",
+    existingTexture = null,
+    progress = null,
+  ) {
+    const canvas = existingTexture?.image || document.createElement("canvas");
 
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
+    if (canvas.width !== 1024) canvas.width = 1024;
+    if (canvas.height !== 320) canvas.height = 320;
 
-    const roundRect = (x, y, width, height, radius) => {
-      ctx.beginPath();
-      ctx.moveTo(x + radius, y);
-      ctx.lineTo(x + width - radius, y);
-      ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
-      ctx.lineTo(x + width, y + height - radius);
-      ctx.quadraticCurveTo(
-        x + width,
-        y + height,
-        x + width - radius,
-        y + height,
+    if (progress !== null) {
+      this.drawElevatorProgressScreen(
+        canvas,
+        progress.completed,
+        progress.total,
       );
-      ctx.lineTo(x + radius, y + height);
-      ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
-      ctx.lineTo(x, y + radius);
-      ctx.quadraticCurveTo(x, y, x + radius, y);
-      ctx.closePath();
-    };
+    } else {
+      this.drawElevatorScreenBase(canvas);
 
-    ctx.clearRect(0, 0, w, h);
+ if (label === "NEXT") {
 
-    // ==========================================
-    // ТЁМНО-СЕРЫЙ ЭКРАН
-    // ==========================================
+  this.drawElevatorNextScreen(canvas, levelNumber);
 
-    roundRect(12, 12, w - 24, h - 24, 26);
-    ctx.save();
-    ctx.clip();
+} else if (label === "BLOCKED") {
 
-    const bg = ctx.createLinearGradient(0, 0, 0, h);
-    bg.addColorStop(0.0, "#5E6A70");
-    bg.addColorStop(0.18, "#47535A");
-    bg.addColorStop(0.55, "#303A40");
-    bg.addColorStop(1.0, "#20282D");
+  this.drawElevatorBlockedScreen(canvas);
 
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
+} else if (label) {
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width;
 
-    // Мягкое голубоватое свечение из центра
-    const centerGlow = ctx.createRadialGradient(
-      w / 2,
-      h / 2,
-      0,
-      w / 2,
-      h / 2,
-      w * 0.42,
-    );
-    centerGlow.addColorStop(0, "rgba(150, 235, 255, 0.18)");
-    centerGlow.addColorStop(1, "rgba(150, 235, 255, 0.0)");
+        ctx.save();
 
-    ctx.fillStyle = centerGlow;
-    ctx.fillRect(0, 0, w, h);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
 
-    // Верхний блик стекла
-    const reflection = ctx.createLinearGradient(0, 18, 0, h * 0.48);
-    reflection.addColorStop(0.0, "rgba(255,255,255,0.22)");
-    reflection.addColorStop(0.28, "rgba(255,255,255,0.08)");
-    reflection.addColorStop(1.0, "rgba(255,255,255,0.0)");
-    ctx.fillStyle = reflection;
-    ctx.fillRect(28, 20, w - 56, h * 0.42);
+        // Верхняя подпись NEXT / SECTOR.
 
-    // Лёгкие горизонтальные линии
-    for (let y = 28; y < h - 24; y += 4) {
-      ctx.fillStyle =
-        y % 8 === 0 ? "rgba(255,255,255,0.025)" : "rgba(0,0,0,0.02)";
-      ctx.fillRect(22, y, w - 44, 1);
+        ctx.fillStyle = "#B9E5F2";
+        ctx.font = "400 48px Consolas, monospace";
+
+        ctx.fillText(label, w / 2, 65, w - 120);
+
+        // Номер сектора.
+
+        ctx.font = "400 164px Consolas, monospace";
+        ctx.fillStyle = "#D6FAFF";
+
+        ctx.shadowColor = "rgba(121,220,255,0.4)";
+        ctx.shadowBlur = 3;
+
+        ctx.fillText(String(levelNumber).padStart(2, "0"), w / 2, 198, w - 120);
+
+        ctx.restore();
+      }
     }
 
-    // ==========================================
-    // ТЕКСТ ДИСПЛЕЯ
-    // ==========================================
+    // Повторно используем существующую текстуру.
 
-    // Пустая строка означает:
-    // дисплей существует, но ничего не показывает.
-    if (label) {
-      // ------------------------------------------
-      // ВЕРХНЯЯ ПОДПИСЬ
-      // ------------------------------------------
+    const texture = existingTexture || new THREE.CanvasTexture(canvas);
 
-      ctx.save();
-
-      ctx.font = "700 42px Arial";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = "rgba(30, 38, 44, 0.92)";
-      ctx.strokeText(label, w / 2, 62);
-
-      ctx.fillStyle = "#EAFDFF";
-      ctx.fillText(label, w / 2, 62);
-
-      ctx.restore();
-
-      // Боковые декоративные линии
-      ctx.strokeStyle = "rgba(200,245,255,0.75)";
-      ctx.lineWidth = 3;
-
-      ctx.beginPath();
-      ctx.moveTo(120, 62);
-      ctx.lineTo(355, 62);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(w - 120, 62);
-      ctx.lineTo(w - 355, 62);
-      ctx.stroke();
-
-      // ------------------------------------------
-      // НОМЕР
-      // ------------------------------------------
-
-      const text = String(levelNumber).padStart(2, "0");
-
-      ctx.save();
-
-      ctx.font = "700 132px Arial";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      ctx.lineWidth = 8;
-      ctx.strokeStyle = "rgba(20, 28, 34, 0.95)";
-      ctx.strokeText(text, w / 2, h / 2 + 42);
-
-      ctx.shadowColor = "rgba(160,240,255,0.35)";
-      ctx.shadowBlur = 5;
-
-      ctx.fillStyle = "#F8FFFF";
-      ctx.fillText(text, w / 2, h / 2 + 42);
-
-      ctx.restore();
-    }
-
-    ctx.restore();
-
-    // Внутренняя тонкая светлая рамка в текстуре
-    roundRect(15, 15, w - 30, h - 30, 24);
-    ctx.strokeStyle = "rgba(180,235,250,0.42)";
-    ctx.lineWidth = 3;
-    ctx.stroke();
-
-    const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = THREE.ClampToEdgeWrapping;
     texture.wrapT = THREE.ClampToEdgeWrapping;
+
     texture.needsUpdate = true;
 
     return texture;
+  }
+
+  // ==========================================
+  // ДИСПЛЕЙ ПРОГРЕССА КОМНАТЫ
+  // ==========================================
+
+  // ==========================================
+  // ДИСПЛЕЙ АКТИВИРОВАННОГО ВЫХОДА
+  // ==========================================
+
+  drawElevatorNextScreen(canvas, levelNumber, phase = 1) {
+    this.drawElevatorScreenBase(canvas);
+
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+
+    ctx.save();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // Назначение дисплея.
+
+    ctx.font = "400 58px Consolas, monospace";
+    ctx.fillStyle = "#A5EAFF";
+
+    ctx.fillText("NEXT SECTOR", w / 2, 62);
+
+    // Крупный номер следующего сектора.
+
+    ctx.font = "400 210px Consolas, monospace";
+    ctx.fillStyle = "#D6FAFF";
+
+    ctx.shadowColor = "rgba(121,220,255,0.5)";
+    ctx.shadowBlur = 4;
+
+    ctx.fillText(String(levelNumber).padStart(2, "0"), w / 2, 195);
+
+    ctx.shadowBlur = 0;
+
+    // ==========================================
+    // НАПРАВЛЕННЫЕ СТРЕЛКИ
+    // ==========================================
+
+    ctx.strokeStyle = "#A5EAFF";
+    ctx.lineWidth = 7;
+    ctx.lineJoin = "miter";
+
+    for (const sideX of [115, w - 245]) {
+      for (let i = 0; i < 3; i++) {
+        const x = sideX + i * 42;
+
+        // Последовательное появление стрелок.
+
+        const reveal = Math.max(0, Math.min(1, phase * 2 - i * 0.35));
+
+        ctx.globalAlpha = (0.35 + i * 0.3) * reveal;
+
+        ctx.beginPath();
+
+        ctx.moveTo(x, 159);
+        ctx.lineTo(x + 29, 195);
+        ctx.lineTo(x, 231);
+
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  drawElevatorBlockedScreen(canvas) {
+
+  this.drawElevatorScreenBase(canvas);
+
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+
+  ctx.save();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  // Верхняя подпись.
+
+  ctx.font = "400 58px Consolas, monospace";
+  ctx.fillStyle = "#FFDB83";
+
+  ctx.fillText("EXIT", w / 2, 62);
+
+  // Основное предупреждение.
+
+  ctx.font = "400 142px Consolas, monospace";
+  ctx.fillStyle = "#FFCA54";
+
+  ctx.shadowColor = "rgba(255,202,84,0.5)";
+  ctx.shadowBlur = 4;
+
+  ctx.fillText(
+    "BLOCKED",
+    w / 2,
+    195,
+    w - 120
+  );
+
+  ctx.restore();
+
+}
+
+  drawElevatorScreenBase(canvas) {
+    const ctx = canvas.getContext("2d");
+
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.save();
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Общий тёмный фон всех дисплеев.
+
+    ctx.fillStyle = "#080F14";
+    ctx.fillRect(0, 0, w, h);
+
+    // ==========================================
+    // ОБЩИЕ УГЛОВЫЕ МЕТКИ
+    // ==========================================
+
+    const inset = 22;
+    const cornerLength = 42;
+
+    ctx.strokeStyle = "rgba(121,220,255,0.65)";
+    ctx.lineWidth = 3;
+
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const x = sx === 1 ? inset : w - inset;
+        const y = sy === 1 ? inset : h - inset;
+
+        ctx.beginPath();
+
+        ctx.moveTo(x + sx * cornerLength, y);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x, y + sy * cornerLength);
+
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // ==========================================
+  // ДИСПЛЕЙ ПРОГРЕССА КОМНАТЫ
+  // ==========================================
+
+  drawElevatorProgressScreen(canvas, completed, total, animation = null) {
+    this.drawElevatorScreenBase(canvas);
+
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+
+    ctx.save();
+
+    // ==========================================
+    // ЧИСЛОВОЙ ПРОГРЕСС
+    // ==========================================
+
+    const currentText = String(completed).padStart(2, "0");
+
+    const totalText = String(total).padStart(2, "0");
+
+    const digits = `${currentText}/${totalText}`;
+
+    ctx.font = "400 148px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.fillStyle = "#D6FAFF";
+
+    ctx.shadowColor = "rgba(121,220,255,0.4)";
+    ctx.shadowBlur = 3;
+
+    if (animation && animation.progress < 1) {
+      const t = animation.progress;
+
+      // Плавное ускорение и замедление.
+      const eased = t * t * (3 - 2 * t);
+
+      const charWidth = ctx.measureText("0").width;
+      const currentWidth = currentText.length * charWidth;
+
+      const startX = w / 2 - ctx.measureText(digits).width / 2;
+
+      const numberX = startX + currentWidth / 2;
+
+      // Разделитель и общее число неподвижны.
+
+      ctx.textAlign = "left";
+
+      ctx.fillText(`/${totalText}`, startX + currentWidth, 133);
+
+      // Ограничиваем область прокрутки.
+
+      ctx.save();
+
+      ctx.beginPath();
+      ctx.rect(startX - 6, 35, currentWidth + 12, 185);
+      ctx.clip();
+
+      ctx.textAlign = "center";
+
+      // Старое число уходит вверх.
+
+      ctx.globalAlpha = 1 - eased;
+
+      ctx.fillText(
+        String(animation.from).padStart(2, "0"),
+        numberX,
+        133 - eased * 150,
+      );
+
+      // Новое число появляется снизу.
+
+      ctx.globalAlpha = eased;
+
+      ctx.fillText(currentText, numberX, 133 + (1 - eased) * 150);
+
+      ctx.restore();
+    } else {
+      ctx.fillText(digits, w / 2, 133, w - 120);
+    }
+
+    ctx.shadowBlur = 0;
+
+    // ==========================================
+    // СЕГМЕНТНАЯ ШКАЛА
+    // ==========================================
+
+    const barX = 85;
+    const barY = 230;
+    const barWidth = w - barX * 2;
+    const barHeight = 25;
+    const gap = 12;
+
+    // Новый сегмент загорается после
+    // завершения прокрутки числа.
+
+    const visibleCompleted =
+      animation && animation.progress < 1 ? animation.from : completed;
+
+    if (total > 0 && total <= 12) {
+      const segmentWidth = (barWidth - gap * (total - 1)) / total;
+
+      for (let i = 0; i < total; i++) {
+        const active = i < visibleCompleted;
+
+        const x = barX + i * (segmentWidth + gap);
+
+        ctx.fillStyle = active ? "#A5EAFF" : "#1B303A";
+
+        ctx.fillRect(x, barY, segmentWidth, barHeight);
+
+        ctx.strokeStyle = active ? "#C9F6FF" : "rgba(121,220,255,0.55)";
+
+        ctx.lineWidth = 3;
+
+        ctx.strokeRect(x, barY, segmentWidth, barHeight);
+      }
+    } else if (total > 12) {
+      // Для большого количества этапов
+      // используем непрерывную шкалу.
+
+      ctx.fillStyle = "#14242D";
+
+      ctx.fillRect(barX, barY, barWidth, barHeight);
+
+      ctx.fillStyle = "#A5EAFF";
+
+      ctx.fillRect(
+        barX,
+        barY,
+        barWidth * (visibleCompleted / total),
+        barHeight,
+      );
+    }
+
+    ctx.restore();
   }
 
   createElevatorRunningDotsTexture({
@@ -6683,6 +7331,14 @@ soundMaterial: "rubber",
     };
 
     const materials = this.createElevatorMaterials(style);
+
+    // Подключаем энергетические волны
+    // к материалам обеих створок.
+
+    this.setupDoorCircuitEnergyMaterial(materials.doorCircuitMatLeft);
+
+    this.setupDoorCircuitEnergyMaterial(materials.doorCircuitMatRight);
+
     const basis = this.getElevatorBasis(config.wall || "front");
 
     const wallX = config.x ?? 0;
@@ -7510,6 +8166,8 @@ soundMaterial: "rubber",
 
     const displayLabel = elevatorRole === "exit" ? "" : "SECTOR";
 
+    // Временный макет для проверки дизайна.
+
     const displayTexture = this.createElevatorLevelDisplayTexture(
       levelNumber,
       displayLabel,
@@ -7528,18 +8186,492 @@ soundMaterial: "rubber",
     const displayNormalOffset =
       outerFrameOffset - outerFrameDepth / 2 - displayDepth / 2 - 0.02;
 
-    // Материалы
-    const displayBodyMat = new THREE.MeshStandardMaterial({
-      color: 0xa9b6be,
-      roughness: 0.28,
-      metalness: 0.72,
+      // ==========================================
+// СОЕДИНИТЕЛЬНЫЕ ЭНЕРГЕТИЧЕСКИЕ ДОРОЖКИ
+// ==========================================
+
+let connectorUniforms = null;
+
+if (elevatorRole === "exit") {
+
+connectorUniforms = {
+  uPosition: { value: -1 },
+  uStrength: { value: 0 },
+  uBasePulse: { value: 1.0 }
+};
+
+  const connectorMaterial =
+    new THREE.ShaderMaterial({
+
+      uniforms: connectorUniforms,
+
+      vertexShader: `
+        varying vec2 vConnectorUv;
+
+        void main() {
+          vConnectorUv = uv;
+
+          gl_Position =
+            projectionMatrix *
+            modelViewMatrix *
+            vec4(position, 1.0);
+        }
+      `,
+
+fragmentShader: `
+  varying vec2 vConnectorUv;
+
+  uniform float uPosition;
+  uniform float uStrength;
+  uniform float uBasePulse;
+
+  void main() {
+
+    // ==========================================
+    // ЭНЕРГЕТИЧЕСКИЙ ИМПУЛЬС
+    // ==========================================
+
+    float distanceToWave =
+      abs(vConnectorUv.x - uPosition);
+
+    float wave = 1.0 - smoothstep(
+      0.0,
+      0.35,
+      distanceToWave
+    );
+
+    // ==========================================
+    // ПОПЕРЕЧНЫЙ ПРОФИЛЬ ПРОВОДНИКА
+    // ==========================================
+
+    float across =
+      vConnectorUv.y * 2.0 - 1.0;
+
+    float edgeDistance = abs(across);
+
+    // Видимая часть проводника.
+
+    float wireMask = 1.0 - smoothstep(
+      0.43,
+      0.50,
+      edgeDistance
+    );
+
+    // Имитация округлой поверхности.
+
+    float rounded = sqrt(
+      max(
+        0.0,
+        1.0 - pow(across / 0.50, 2.0)
+      )
+    );
+
+    // Мягкий продольный блик.
+
+    float highlight = exp(
+      -pow((across + 0.16) * 8.0, 2.0)
+    );
+
+    vec3 baseColor =
+      vec3(0.18, 0.34, 0.40);
+
+    vec3 wireColor =
+      baseColor *
+      (0.55 + rounded * 0.65) *
+      uBasePulse;
+
+    wireColor +=
+      vec3(0.20, 0.29, 0.32) *
+      highlight * 0.35;
+
+    // Энергия проходит внутри проводника.
+
+    vec3 energyColor =
+      vec3(0.48, 0.86, 1.0);
+
+    wireColor +=
+      energyColor *
+      wave *
+      uStrength *
+      (0.65 + rounded * 0.35);
+
+    // ==========================================
+    // МЯГКАЯ ТЕНЬ ВОКРУГ ПРОВОДНИКА
+    // ==========================================
+
+    float shadow = (
+      1.0 - smoothstep(
+        0.20,
+        0.98,
+        abs(across - 0.12)
+      )
+    ) * 0.35;
+
+    vec3 shadowColor =
+      vec3(0.035, 0.045, 0.055);
+
+    float alpha =
+      wireMask +
+      shadow * (1.0 - wireMask);
+
+    vec3 color = (
+      wireColor * wireMask +
+      shadowColor * shadow *
+      (1.0 - wireMask)
+    ) / max(alpha, 0.0001);
+
+    gl_FragColor = vec4(color, alpha);
+
+    #include <colorspace_fragment>
+  }
+`,
+
+      transparent: true,
+depthWrite: false,
+toneMapped: false
     });
 
-    const displayBezelMat = new THREE.MeshStandardMaterial({
-      color: 0xe2edf2,
-      roughness: 0.16,
-      metalness: 0.88,
+const frameFront =
+  outerFrameOffset - outerFrameDepth / 2 - 0.018;
+
+// Поверхность стены со стороны комнаты.
+// Учитываем также выступающие декоративные швы.
+
+const wallFront = -0.047;
+
+const frameBottomY =
+  this.floorY + style.doorH;
+
+const frameTopY =
+  frameBottomY + outerFrameTopHeight;
+
+const displayBottomY =
+  displayY - displayHeight / 2;
+
+const displayBack =
+  displayNormalOffset + displayDepth / 2;
+
+// ==========================================
+// ПАРАМЕТРЫ ЭНЕРГЕТИЧЕСКИХ ДОРОЖЕК
+// ==========================================
+
+const frameTrackWidth = 0.145;
+const wallTrackWidth = 0.145;
+
+const positions = [];
+const uvs = [];
+const indices = [];
+
+// ==========================================
+// ПОСТРОЕНИЕ ПЛОСКОЙ ЛОМАНОЙ ДОРОЖКИ
+// ==========================================
+
+const addEnergyTrack = (points, width) => {
+
+  if (points.length < 2) return;
+
+  const first = positions.length / 3;
+
+  const distances = [0];
+  const directions = [];
+
+  let totalLength = 0;
+
+  for (let i = 1; i < points.length; i++) {
+
+    const a = points[i - 1];
+    const b = points[i];
+
+    totalLength += Math.hypot(
+      b.x - a.x,
+      b.y - a.y,
+      b.depth - a.depth
+    );
+
+    distances.push(totalLength);
+
+    directions.push(
+      new THREE.Vector2(
+        b.x - a.x,
+        b.y - a.y
+      ).normalize()
+    );
+  }
+
+  if (totalLength < 0.001) return;
+
+  const halfWidth = width / 2;
+
+  for (let i = 0; i < points.length; i++) {
+
+    const point = points[i];
+
+    const before =
+      directions[Math.max(0, i - 1)];
+
+    const after =
+      directions[Math.min(
+        directions.length - 1,
+        i
+      )];
+
+    const normalA =
+      new THREE.Vector2(-before.y, before.x);
+
+    const normalB =
+      new THREE.Vector2(-after.y, after.x);
+
+    // Аккуратный угловой стык полос.
+
+    const miter = normalA
+      .clone()
+      .add(normalB)
+      .normalize();
+
+    const miterScale =
+      halfWidth /
+      Math.max(0.35, miter.dot(normalB));
+
+    const offsetX = miter.x * miterScale;
+    const offsetY = miter.y * miterScale;
+
+    // Две стороны плоской дорожки.
+
+    for (const sign of [-1, 1]) {
+
+      const p = makePos(
+        point.depth,
+        point.x + offsetX * sign,
+        point.y + offsetY * sign
+      );
+
+      positions.push(p.x, p.y, p.z);
+
+      // 0 — начало маршрута.
+      // 1 — дисплей.
+      // Импульс следует вдоль всей ломаной.
+
+      uvs.push(
+        distances[i] / totalLength,
+        sign === -1 ? 0 : 1
+      );
+    }
+  }
+
+  for (let i = 0; i < points.length - 1; i++) {
+
+    const a = first + i * 2;
+
+    indices.push(
+      a,
+      a + 1,
+      a + 2,
+
+      a + 1,
+      a + 3,
+      a + 2
+    );
+  }
+};
+
+// ==========================================
+// ДОРОЖКИ НА ВЕРХНЕЙ ПЕРЕМЫЧКЕ
+// ==========================================
+
+// Координаты в локальной плоскости лифта.
+// От нижней части рамы к дисплею.
+
+const frameRoutes = [
+  [
+    [2.85, 0.035],
+    [2.85, 0.28],
+    [2.73, 0.40],
+    [1.10, 0.40],
+    [0.96, 0.54]
+  ],
+  [
+    [2.05, 0.035],
+    [2.05, 0.14],
+    [1.93, 0.26],
+    [0.83, 0.26],
+    [0.65, 0.44]
+  ],
+  [
+    [1.20, 0.035],
+    [1.20, 0.06],
+    [1.14, 0.12],
+    [0.72, 0.12],
+    [0.35, 0.49]
+  ]
+];
+
+for (const side of [-1, 1]) {
+
+  for (const route of frameRoutes) {
+
+    const points = route.map(([x, y]) => ({
+      x: x * side,
+      y: frameBottomY + y,
+      depth: frameFront
+    }));
+
+    const last = points[points.length - 1];
+
+    // Поднимаемся к верхней границе рамы.
+
+    points.push({
+      x: last.x,
+      y: frameTopY,
+      depth: frameFront
     });
+
+    // Соединяем дорожку с корпусом дисплея.
+
+    points.push({
+      x: last.x,
+      y: displayBottomY + 0.02,
+      depth: displayBack
+    });
+
+    addEnergyTrack(
+      points,
+      frameTrackWidth
+    );
+  }
+}
+
+// ==========================================
+// ВНЕШНИЕ ДОРОЖКИ НА СТЕНАХ
+// ==========================================
+
+for (const side of [-1, 1]) {
+
+  for (let i = 0; i < 2; i++) {
+
+    const screenTrackY =
+      displayY - 0.22 + i * 0.44;
+
+    const outerX =
+      outerFrameWidth / 2 + 0.65 + i * 0.44;
+
+    const lowerY =
+      this.floorY + 5.8 + i * 0.8;
+
+    const endX = 8.8 + i * 0.45;
+
+    const screenEdge =
+      displayWidth / 2;
+
+    const points = [
+
+      // Внешний конец маршрута.
+
+      {
+        x: side * endX,
+        y: lowerY - 0.65,
+        depth: wallFront
+      },
+
+      {
+        x: side * (outerX + 1.30),
+        y: lowerY - 0.65,
+        depth: wallFront
+      },
+
+      {
+        x: side * outerX,
+        y: lowerY + 0.65,
+        depth: wallFront
+      },
+
+      // Вертикальный участок вдоль лифта.
+
+      {
+        x: side * outerX,
+        y: screenTrackY - 0.75,
+        depth: wallFront
+      },
+
+      // Диагональный поворот к дисплею.
+
+      {
+        x: side * (outerX - 0.75),
+        y: screenTrackY,
+        depth: wallFront
+      },
+
+      // Горизонтальная дорожка по стене.
+
+      {
+        x: side * (screenEdge + 0.15),
+        y: screenTrackY,
+        depth: wallFront
+      },
+
+      // Соединение с боковой частью дисплея.
+
+      {
+        x: side * (screenEdge - 0.03),
+        y: screenTrackY,
+        depth: displayBack
+      }
+    ];
+
+    addEnergyTrack(
+      points,
+      wallTrackWidth
+    );
+  }
+}
+
+// ==========================================
+// ЕДИНЫЙ МЕШ ЭНЕРГЕТИЧЕСКОЙ СЕТИ
+// ==========================================
+
+const geometry = new THREE.BufferGeometry();
+
+geometry.setAttribute(
+  "position",
+  new THREE.Float32BufferAttribute(
+    positions,
+    3
+  )
+);
+
+geometry.setAttribute(
+  "uv",
+  new THREE.Float32BufferAttribute(
+    uvs,
+    2
+  )
+);
+
+geometry.setIndex(indices);
+
+connectorMaterial.side = THREE.DoubleSide;
+
+const connector = new THREE.Mesh(
+  geometry,
+  connectorMaterial
+);
+
+connector.name =
+  `${config.id}_energy_network`;
+
+connector.castShadow = false;
+connector.receiveShadow = false;
+
+connector.userData.skipWallMaterialUpdate = true;
+
+group.add(connector);
+}
+
+    // Корпус и внешняя рамка дисплея
+    // соответствуют материалу рамы лифта.
+
+    const displayBodyMat = materials.outerFrameMat.clone();
+
+    const displayBezelMat = materials.outerFrameMat.clone();
 
     // ЭТО ГЛАВНЫЙ ЭКРАН С ТЕКСТОМ.
     // Он НЕ стеклянный, а именно яркая световая панель.
@@ -8045,6 +9177,12 @@ soundMaterial: "rubber",
 
     this.registerRoomElevator({
       id: config.id,
+      // Пространственный источник звука лифта.
+soundPosition: makePos(
+  -0.15,
+  0,
+  displayY
+),
 
       levelNumber,
       elevatorRole,
@@ -8060,8 +9198,21 @@ soundMaterial: "rubber",
       leaves: [leafA, leafB],
 
       glowMaterials: [leafA.glowMaterial, leafB.glowMaterial],
+      connectorUniforms: connectorUniforms,
 
       displayScreenMaterial: displayScreenMat,
+            ownedTextures: [
+        materials.cabinSideWallMat.map,
+        materials.cabinBackWallMat.map,
+
+        materials.doorCircuitMatLeft.map,
+        materials.doorCircuitMatRight.map,
+
+        antsTextureTop,
+        antsTextureBottom,
+        antsTextureLeft,
+        antsTextureRight,
+      ],
 
       antMaterials: [
         {
@@ -8355,15 +9506,15 @@ soundMaterial: "rubber",
     const backZ = frontZ - roomD; // -37.5
 
     // Пол уровня 3
-     this.addTiledWall(
-  roomW,
-  roomD,
-  new THREE.Vector3(0, this.floorY, centerZ),
-  new THREE.Vector3(-Math.PI / 2, 0, 0),
-  0,
-  0,
-  0x34495e,
-);
+    this.addTiledWall(
+      roomW,
+      roomD,
+      new THREE.Vector3(0, this.floorY, centerZ),
+      new THREE.Vector3(-Math.PI / 2, 0, 0),
+      0,
+      0,
+      0x34495e,
+    );
 
     // Потолок
     this.addTiledWall(
@@ -8692,11 +9843,14 @@ soundMaterial: "rubber",
     // === ФИЗИКА КОМНАТЫ №1 ===
 
     // Пол комнаты №1
-   const floor1Body = new CANNON.Body({ mass: 0, material: this.matStandard });
-floor1Body.addShape(new CANNON.Box(new CANNON.Vec3(15, 10, 15)));
-floor1Body.position.set(0, this.floorY - 10, 30);
-floor1Body.userData = { isRoom1Floor: true };
-this.addBody(floor1Body);
+    const floor1Body = new CANNON.Body({ mass: 0, material: this.matStandard });
+    floor1Body.addShape(new CANNON.Box(new CANNON.Vec3(15, 10, 15)));
+    floor1Body.position.set(0, this.floorY - 10, 30);
+floor1Body.userData = {
+  isRoom1Floor: true,
+  surfaceMaterial: "metal_floor"
+};
+    this.addBody(floor1Body);
 
     // Внешние стены комнаты №1
     this.createPhysicsWall(-16, wallCenterY, 30, 1, wallH / 2, 15); // Левая
@@ -8883,6 +10037,8 @@ this.addBody(floor1Body);
       leaves: elevator.leaves || [],
 
       glowMaterials: elevator.glowMaterials || [],
+      connectorUniforms: elevator.connectorUniforms || null,
+      soundPosition: elevator.soundPosition || null,
 
       // Материал экрана нужен,
       // чтобы потом менять пустой дисплей на NEXT XX.
@@ -8893,7 +10049,23 @@ this.addBody(floor1Body);
       // У exit-лифтов — нет, пока не выполнена задача.
       displayActive: elevator.displayActive ?? true,
 
+      // ==========================================
+      // СОСТОЯНИЕ ДИСПЛЕЯ ЛИФТА
+      // ==========================================
+
+      displayState: {
+        mode: elevator.elevatorRole === "exit" ? "locked" : "sector",
+
+        completed: 0,
+        total: 0,
+
+        nextLevelNumber: null,
+
+        renderedKey: null,
+      },
+
       antMaterials: elevator.antMaterials || [],
+            ownedTextures: elevator.ownedTextures || [],
     };
 
     this.roomElevators.set(normalizedElevator.id, normalizedElevator);
@@ -8901,14 +10073,37 @@ this.addBody(floor1Body);
     return normalizedElevator;
   }
 
-  setRoomElevatorOpen(id, isOpen) {
-    if (!this.roomElevators) return;
+ setRoomElevatorOpen(id, isOpen) {
 
-    const elevator = this.roomElevators.get(id);
-    if (!elevator) return;
+  if (!this.roomElevators) return;
 
-    elevator.targetOpenState = isOpen ? 1.0 : 0.0;
+  const elevator = this.roomElevators.get(id);
+
+  if (!elevator) return;
+
+  const target = isOpen ? 1.0 : 0.0;
+
+  // Не перезапускаем уже начатую анимацию.
+
+  if (elevator.targetOpenState === target) return;
+
+  elevator.targetOpenState = target;
+  elevator.closeAnimation = null;
+
+// Закрытие любого выходного лифта
+// с фиксированной продолжительностью.
+
+if (!isOpen && elevator.elevatorRole === "exit") {
+
+    elevator.closeAnimation = {
+      elapsed: 0,
+      duration: 1.25,
+      startState: elevator.openState
+    };
+
   }
+
+}
 
   openRoomElevator(id) {
     this.setRoomElevatorOpen(id, true);
@@ -8928,6 +10123,201 @@ this.addBody(floor1Body);
     return elevator ? elevator.openState : 0.0;
   }
 
+  // ==========================================
+  // УНИВЕРСАЛЬНОЕ СОСТОЯНИЕ ДИСПЛЕЯ
+  // ==========================================
+
+  setElevatorDisplayState(id, options = {}) {
+    const elevator = this.getRoomElevator(id);
+
+    if (!elevator?.displayState) return false;
+
+    const state = elevator.displayState;
+
+    const mode = options.mode ?? state.mode;
+
+    const allowedModes = [
+      "sector",
+      "locked",
+      "complete",
+      "blocked",
+      "next",
+      "transition",
+    ];
+
+    if (!allowedModes.includes(mode)) {
+      console.warn("[ELEVATOR DISPLAY] Unknown mode:", mode);
+
+      return false;
+    }
+
+    const total = Math.max(0, Math.floor(options.total ?? state.total));
+
+    const completed = Math.max(
+      0,
+      Math.min(total, Math.floor(options.completed ?? state.completed)),
+    );
+
+    const nextLevelNumber = options.nextLevelNumber ?? state.nextLevelNumber;
+
+    const key = [mode, completed, total, nextLevelNumber].join("|");
+
+    // Не обновляем дисплей,
+    // если его состояние не изменилось.
+
+    if (state.renderedKey === key) {
+      return false;
+    }
+
+    // Анимируем только реальное увеличение
+    // прогресса уже работающего дисплея.
+
+    const shouldAnimate =
+      state.renderedKey !== null &&
+      state.mode === "locked" &&
+      (mode === "locked" || mode === "complete") &&
+      state.total === total &&
+      completed > state.completed;
+
+    const previousCompleted = state.completed;
+
+    // Запускаем финальную реакцию только
+    // при первом переходе в режим NEXT.
+
+    const shouldActivateNext =
+      mode === "next" && state.mode !== "next" && state.mode !== "transition";
+
+elevator.nextActivation = null;
+
+// При переходе в NEXT позволяем последней
+// анимации прогресса полностью завершиться.
+
+if (!shouldActivateNext) {
+  elevator.progressAnimation = null;
+}
+
+if (elevator.displayScreenMaterial) {
+  const material = elevator.displayScreenMaterial;
+
+  material.color.setScalar(1);
+  material.emissive.setScalar(1);
+  material.emissiveIntensity = 0.82;
+}
+
+    state.mode = mode;
+    state.completed = completed;
+    state.total = total;
+    state.nextLevelNumber = nextLevelNumber;
+
+    if (shouldAnimate) {
+      this.startElevatorEnergyWave(elevator, false);
+      elevator.progressAnimation = {
+        from: previousCompleted,
+        to: completed,
+        total: total,
+
+      
+elapsed: 0,
+
+        rollDuration: 0.32,
+        pulseDuration: 0.28,
+      };
+
+      state.renderedKey = key;
+
+      return true;
+    }
+
+    // Пока поддерживаем существующие
+    // визуальные режимы дисплея.
+
+    // Рабочий дисплей прогресса комнаты.
+
+    if (mode === "locked" || mode === "complete") {
+      const material = elevator.displayScreenMaterial;
+
+      if (material && total > 0) {
+        const texture = this.createElevatorLevelDisplayTexture(
+          elevator.levelNumber,
+          "",
+          material.map,
+          {
+            completed,
+            total,
+          },
+        );
+
+        if (material.map !== texture || material.emissiveMap !== texture) {
+          material.map = texture;
+          material.emissiveMap = texture;
+          material.needsUpdate = true;
+        }
+
+        elevator.displayActive = false;
+      }
+    }
+
+    if (mode === "next" || mode === "transition") {
+  if (nextLevelNumber !== null) {
+
+    if (shouldActivateNext) {
+
+      elevator.displayActive = false;
+
+      elevator.nextActivation = {
+        elapsed: 0,
+
+        fadeOutDuration: 0.18,
+        darkDuration: 0.07,
+        fadeInDuration: 0.22,
+
+        duration: 0.75,
+
+        lastFrame: -1,
+        switched: false,
+        energyStarted: false,
+
+        levelNumber: nextLevelNumber
+      };
+
+    } else {
+
+      this.setRoomElevatorDisplay(
+        id,
+        "NEXT",
+        nextLevelNumber
+      );
+
+      elevator.displayActive = true;
+    }
+  }
+}
+
+// Выход заблокирован препятствием.
+
+if (mode === "blocked") {
+
+  this.setRoomElevatorDisplay(
+    id,
+    "BLOCKED",
+    nextLevelNumber
+  );
+
+  elevator.displayActive = false;
+
+}
+
+    if (mode === "sector") {
+      this.setRoomElevatorDisplay(id, "SECTOR", elevator.levelNumber);
+
+      elevator.displayActive = true;
+    }
+
+    state.renderedKey = key;
+
+    return true;
+  }
+
   setRoomElevatorDisplay(id, label, levelNumber) {
     const elevator = this.getRoomElevator(id);
 
@@ -8937,20 +10327,25 @@ this.addBody(floor1Body);
 
     const material = elevator.displayScreenMaterial;
 
-    // Старая динамическая текстура
-    const oldTexture = material.map;
+    // Текущая текстура экрана.
 
-    const newTexture = this.createElevatorLevelDisplayTexture(
+    const existingTexture = material.map;
+
+    // Перерисовываем существующий Canvas.
+
+    const texture = this.createElevatorLevelDisplayTexture(
       levelNumber,
       label,
+      existingTexture,
     );
 
-    material.map = newTexture;
-    material.emissiveMap = newTexture;
-    material.needsUpdate = true;
+    // Назначаем текстуру материалу только
+    // при её первоначальном создании.
 
-    if (oldTexture) {
-      oldTexture.dispose();
+    if (material.map !== texture || material.emissiveMap !== texture) {
+      material.map = texture;
+      material.emissiveMap = texture;
+      material.needsUpdate = true;
     }
   }
 
@@ -8974,8 +10369,11 @@ this.addBody(floor1Body);
 
     const nextLevelNumber = levelNumber + 1;
 
-    this.setRoomElevatorDisplay(exitElevator.id, "NEXT", nextLevelNumber);
-    exitElevator.displayActive = true;
+    this.setElevatorDisplayState(exitElevator.id, {
+      mode: "next",
+      nextLevelNumber,
+    });
+
     return exitElevator;
   }
 
@@ -9000,6 +10398,587 @@ this.addBody(floor1Body);
     return this.getRoomElevatorOpenState(id);
   }
 
+  // ==========================================
+  // АНИМАЦИЯ ПРОГРЕССА ДИСПЛЕЯ
+  // ==========================================
+
+  updateElevatorProgressAnimation(elevator, dt) {
+    const animation = elevator.progressAnimation;
+
+    if (!animation) return;
+
+    const material = elevator.displayScreenMaterial;
+    const texture = material?.map;
+    const canvas = texture?.image;
+
+    if (!material || !canvas) {
+      elevator.progressAnimation = null;
+      return;
+    }
+
+// Ждём фактического завершения
+// всей передачи энергии.
+
+if (elevator.energyWave) return;
+
+
+
+animation.elapsed += Math.max(0, dt);
+
+    const rollDuration = animation.rollDuration;
+    const pulseDuration = animation.pulseDuration;
+
+    // ==========================================
+    // ПРОКРУЧИВАНИЕ ЧИСЛА
+    // ==========================================
+
+    if (animation.elapsed < rollDuration) {
+      this.drawElevatorProgressScreen(canvas, animation.to, animation.total, {
+        from: animation.from,
+        progress: animation.elapsed / rollDuration,
+      });
+
+      texture.needsUpdate = true;
+
+      return;
+    }
+
+    // Один раз рисуем окончательное значение.
+
+    if (!animation.finalRendered) {
+      this.drawElevatorProgressScreen(canvas, animation.to, animation.total);
+
+      texture.needsUpdate = true;
+
+      animation.finalRendered = true;
+    }
+
+    // ==========================================
+    // КОРОТКИЙ СВЕТОВОЙ ИМПУЛЬС
+    // ==========================================
+
+    const pulseProgress = Math.min(
+      1,
+      (animation.elapsed - rollDuration) / pulseDuration,
+    );
+
+    const pulse = Math.sin(Math.PI * pulseProgress);
+
+    material.emissiveIntensity = 0.82 + pulse * 0.55;
+
+    // Полное завершение анимации.
+
+    if (pulseProgress >= 1) {
+      material.emissiveIntensity = 0.82;
+
+      elevator.progressAnimation = null;
+    }
+  }
+
+  // ==========================================
+  // ФИНАЛЬНАЯ АКТИВАЦИЯ ДИСПЛЕЯ
+  // ==========================================
+
+  // ==========================================
+  // ЗАПУСК ЭНЕРГЕТИЧЕСКОЙ ВОЛНЫ
+  // ==========================================
+
+  startElevatorEnergyWave(elevator, isFinal = false) {
+    if (!elevator || elevator.elevatorRole !== "exit") {
+      return;
+    }
+
+// Звук обычной энергетической волны.
+
+if (!isFinal && elevator.soundPosition) {
+
+  audioManager.playEnergyTravel(
+    elevator.soundPosition,
+    elevator.soundPosition,
+    1.0
+  );
+
+}
+
+    elevator.energyWave = {
+      elapsed: 0,
+
+     duration: isFinal ? 0.35 : 0.85,
+      connectorDuration: 0.15,
+
+      strength: isFinal ? 3.5 : 2.0,
+
+     width: isFinal ? 0.14 : 0.12,
+
+      direction: isFinal ? -1 : 1,
+    };
+  }
+
+  // ==========================================
+  // ОБНОВЛЕНИЕ ЭНЕРГЕТИЧЕСКОЙ ВОЛНЫ
+  // ==========================================
+
+ updateElevatorEnergyWave(elevator, dt) {
+  const wave = elevator.energyWave;
+
+  if (!wave) return;
+
+  wave.elapsed += Math.max(0, dt);
+
+  const doorDuration = wave.duration;
+  const connectorDuration = wave.connectorDuration;
+
+  const totalDuration =
+    doorDuration + connectorDuration;
+
+  const isFinal = wave.direction === -1;
+
+  let doorPosition = 0;
+  let doorStrength = 0;
+
+  let connectorPosition = 0;
+  let connectorStrength = 0;
+
+  const clamp = (value) =>
+    Math.max(0, Math.min(1, value));
+
+  // ==========================================
+  // ОБЫЧНЫЙ ЭТАП — ОТ ДВЕРИ К ДИСПЛЕЮ
+  // ==========================================
+
+if (!isFinal) {
+
+  // Единый прогресс для створок
+  // и соединительных проводников.
+
+  const t = clamp(
+    wave.elapsed / totalDuration
+  );
+
+  // Энергия поднимается по створкам.
+
+  doorPosition = THREE.MathUtils.lerp(
+    -wave.width,
+    1,
+    t
+  );
+
+  doorStrength = wave.strength;
+
+  // Одновременно энергия движется
+  // по соединительным проводникам.
+
+  connectorPosition = t;
+  connectorStrength = wave.strength;
+
+  // ==========================================
+  // ФИНАЛ — ОТ ДИСПЛЕЯ К ДВЕРИ
+  // ==========================================
+
+  } else {
+
+    if (wave.elapsed < connectorDuration) {
+
+      const t = clamp(
+        wave.elapsed / connectorDuration
+      );
+
+      connectorPosition = 1 - t;
+      connectorStrength = wave.strength;
+
+    } else {
+
+      const t = clamp(
+        (wave.elapsed - connectorDuration) /
+        doorDuration
+      );
+
+      doorPosition = THREE.MathUtils.lerp(
+        1,
+        -wave.width,
+        t
+      );
+
+      doorStrength = wave.strength;
+
+      // Остаточное свечение соединения
+      // плавно исчезает.
+
+      connectorPosition = 0;
+
+      connectorStrength =
+        wave.strength *
+        Math.max(0, 1 - t * 12);
+    }
+  }
+
+  // ==========================================
+  // ЗАВЕРШЕНИЕ ПЕРЕДАЧИ ЭНЕРГИИ
+  // ==========================================
+
+  const finished =
+    wave.elapsed >= totalDuration;
+
+  if (finished) {
+    doorStrength = 0;
+    connectorStrength = 0;
+  }
+
+  // Передаём параметры створкам.
+
+  for (const material of elevator.glowMaterials || []) {
+
+    const uniforms =
+      material?.userData?.energyUniforms;
+
+    if (!uniforms) continue;
+
+    uniforms.uEnergyPosition.value =
+      doorPosition;
+
+    uniforms.uEnergyStrength.value =
+      doorStrength;
+
+    uniforms.uEnergyWidth.value =
+      wave.width;
+  }
+
+  // Передаём параметры соединительным дорожкам.
+
+  const connector = elevator.connectorUniforms;
+
+  if (connector) {
+
+    connector.uPosition.value =
+      connectorPosition;
+
+    connector.uStrength.value =
+      connectorStrength;
+  }
+
+ if (finished) {
+  elevator.energyWave = null;
+
+  // Финальная энергия достигла конца схемы.
+  // Начинаем переключение питания.
+
+  if (isFinal) {
+    elevator.relayElapsed = 0;
+  }
+}
+}
+
+updateElevatorNextActivation(elevator, dt) {
+  const animation = elevator.nextActivation;
+
+  if (!animation) return;
+
+  // Дожидаемся завершения последнего
+  // обновления прогресса.
+
+  if (elevator.progressAnimation) return;
+
+  const material = elevator.displayScreenMaterial;
+  const texture = material?.map;
+  const canvas = texture?.image;
+
+  if (!material || !canvas) {
+    elevator.nextActivation = null;
+    return;
+  }
+
+  animation.elapsed += Math.max(0, dt);
+
+  const fadeOut = animation.fadeOutDuration;
+  const darkEnd = fadeOut + animation.darkDuration;
+
+  // ==========================================
+  // ФАЗА 1 — ЗАТУХАНИЕ СТАРОГО ЭКРАНА
+  // ==========================================
+
+  if (animation.elapsed < fadeOut) {
+
+    const t = animation.elapsed / fadeOut;
+    const brightness = 1 - t;
+
+    material.color.setScalar(brightness);
+    material.emissive.setScalar(brightness);
+
+    return;
+  }
+
+  // ==========================================
+  // ФАЗА 2 — ПОЛНОСТЬЮ ЧЁРНЫЙ ЭКРАН
+  // ==========================================
+
+  if (!animation.switched) {
+
+    material.color.setScalar(0);
+    material.emissive.setScalar(0);
+
+    this.drawElevatorNextScreen(
+      canvas,
+      animation.levelNumber,
+      0
+    );
+
+    texture.needsUpdate = true;
+
+    animation.switched = true;
+  }
+
+  if (animation.elapsed < darkEnd) {
+    return;
+  }
+
+  // ==========================================
+  // ФАЗА 3 — ПОЯВЛЕНИЕ NEXT SECTOR
+  // ==========================================
+
+  const activeTime =
+    animation.elapsed - darkEnd;
+
+  const visibility = Math.min(
+    1,
+    activeTime / animation.fadeInDuration
+  );
+
+  material.color.setScalar(visibility);
+  material.emissive.setScalar(visibility);
+
+  // Отправляем энергию только при появлении
+  // нового изображения.
+
+  if (!animation.energyStarted) {
+
+    this.startElevatorEnergyWave(elevator, true);
+
+    animation.energyStarted = true;
+
+    elevator.displayActive = true;
+  }
+
+  // ==========================================
+  // ФАЗА 4 — СВЕТОВАЯ АКТИВАЦИЯ
+  // ==========================================
+
+  const t = Math.min(
+    1,
+    activeTime / animation.duration
+  );
+
+  const pulse = Math.sin(Math.PI * t);
+
+  material.emissiveIntensity =
+    0.82 + pulse * 1.2;
+
+  const frame = Math.floor(activeTime * 30);
+
+  if (frame !== animation.lastFrame || t >= 1) {
+
+    this.drawElevatorNextScreen(
+      canvas,
+      animation.levelNumber,
+      t
+    );
+
+    texture.needsUpdate = true;
+
+    animation.lastFrame = frame;
+  }
+
+  if (t >= 1) {
+
+    material.color.setScalar(1);
+    material.emissive.setScalar(1);
+
+    material.emissiveIntensity = 0.82;
+
+    elevator.nextActivation = null;
+  }
+}
+
+// ==========================================
+// ЭНЕРГЕТИЧЕСКОЕ СОСТОЯНИЕ ЛИФТА
+// ==========================================
+
+updateElevatorPowerState(elevator, dt, doorGlowPulse) {
+
+  let doorIntensity = doorGlowPulse;
+  let networkIntensity = 0.25 + doorGlowPulse * 1.8;
+
+  let doorOpacity = 1.0;
+
+  const connector = elevator.connectorUniforms;
+
+  // Входные лифты сохраняют обычное поведение.
+
+  if (elevator.elevatorRole === "exit") {
+
+    const mode = elevator.displayState?.mode;
+
+    const nextMode =
+      mode === "next" ||
+      mode === "transition";
+
+    const ready =
+      nextMode &&
+      elevator.displayActive &&
+      !elevator.energyWave &&
+      !elevator.progressAnimation;
+
+    // ==========================================
+    // СТАБИЛЬНОЕ ПИТАНИЕ АКТИВНОГО ВЫХОДА
+    // ==========================================
+
+    if (ready) {
+
+      doorIntensity = 0.53;
+      networkIntensity = 1.204;
+
+      // ==========================================
+      // КРАТКОВРЕМЕННОЕ ПЕРЕКЛЮЧЕНИЕ РЕЛЕ
+      // ==========================================
+
+      if (elevator.relayElapsed != null) {
+
+        elevator.relayElapsed += Math.max(0, dt);
+
+        const relayDuration = 0.20;
+
+        const t = Math.min(
+          1,
+          elevator.relayElapsed / relayDuration
+        );
+
+        // Провал яркости до 40% и восстановление.
+
+        const power =
+          1 - Math.sin(Math.PI * t) * 0.60;
+
+        doorOpacity *= power;
+        networkIntensity *= power;
+
+        if (t >= 1) {
+          elevator.relayElapsed = null;
+        }
+      }
+
+    } else if (!nextMode) {
+
+      elevator.relayElapsed = null;
+    }
+
+    // ==========================================
+    // ЗАТУХАНИЕ ПРИ ДВИЖЕНИИ СТВОРОК
+    // ==========================================
+
+    const openness = THREE.MathUtils.clamp(
+      elevator.openState,
+      0,
+      1
+    );
+
+    // Чем шире открыты двери,
+    // тем слабее светится их рисунок.
+
+    doorOpacity *= 1.0 - openness * 0.70;
+
+    // ==========================================
+    // СБРОС ОСТАТОЧНОЙ ЭНЕРГИИ
+    // ==========================================
+
+    const opening =
+      elevator.targetOpenState > 0.5 &&
+      openness > 0.02;
+
+    if (
+      opening &&
+      ready &&
+      !elevator.dischargePlayed
+    ) {
+
+      elevator.dischargePlayed = true;
+
+      elevator.discharge = {
+        elapsed: 0,
+        count: 2,
+        period: 0.50,
+        pulseDuration: 0.38
+      };
+    }
+
+    if (!opening) {
+      elevator.dischargePlayed = false;
+    }
+
+    const discharge = elevator.discharge;
+
+    // Остаточные импульсы не должны
+    // перебивать основную энергетическую волну.
+
+    if (discharge && !elevator.energyWave) {
+
+      discharge.elapsed += Math.max(0, dt);
+
+      const totalDuration =
+        discharge.count * discharge.period;
+
+      if (discharge.elapsed >= totalDuration) {
+
+        if (connector) {
+          connector.uStrength.value = 0;
+        }
+
+        elevator.discharge = null;
+
+      } else {
+
+        const localTime =
+          discharge.elapsed % discharge.period;
+
+        if (connector) {
+
+          if (localTime < discharge.pulseDuration) {
+
+            const t =
+              localTime / discharge.pulseDuration;
+
+            // UV: от внешнего конца к дисплею.
+
+            connector.uPosition.value = t;
+
+            connector.uStrength.value =
+              Math.sin(Math.PI * t) * 1.4;
+
+          } else {
+
+            connector.uStrength.value = 0;
+          }
+        }
+      }
+    }
+  }
+
+  // ==========================================
+  // ПРИМЕНЕНИЕ ЯРКОСТИ
+  // ==========================================
+
+  for (const material of elevator.glowMaterials || []) {
+
+    if (!material) continue;
+
+    material.emissiveIntensity = doorIntensity;
+    material.opacity = doorOpacity;
+  }
+
+  if (connector?.uBasePulse) {
+
+    connector.uBasePulse.value =
+      networkIntensity;
+  }
+}
+
   updateRoomElevators(dt, doorSpeed = 1.6) {
     if (!this.roomElevators || this.roomElevators.size === 0) return;
     this.elevatorDoorPulseTime += dt * 1.9;
@@ -9008,20 +10987,62 @@ this.addBody(floor1Body);
       0.05 + 0.48 * (0.5 + 0.5 * Math.sin(this.elevatorDoorPulseTime));
 
     for (const elevator of this.roomElevators.values()) {
-      elevator.openState = THREE.MathUtils.lerp(
-        elevator.openState,
-        elevator.targetOpenState,
-        dt * doorSpeed,
-      );
+      this.updateElevatorProgressAnimation(elevator, dt);
+      this.updateElevatorNextActivation(elevator, dt);
+      this.updateElevatorEnergyWave(elevator, dt);
+
+   if (
+  elevator.closeAnimation &&
+  elevator.targetOpenState === 0 &&
+  elevator.openState > 0
+) {
+
+  const animation = elevator.closeAnimation;
+
+  animation.elapsed += dt;
+
+  const progress = Math.min(
+    1,
+    animation.elapsed / animation.duration
+  );
+
+  // Плавный разгон и короткое торможение.
+
+ const eased = 1 - Math.pow(1 - progress, 2.2);
+
+  elevator.openState =
+    animation.startState * (1 - eased);
+
+  // Полное физическое закрытие створок.
+
+  if (progress >= 1) {
+
+    elevator.openState = 0;
+    elevator.closeAnimation = null;
+
+  }
+
+} else {
+
+  elevator.closeAnimation = null;
+
+  // Прежняя анимация открытия и остальных дверей.
+
+  elevator.openState = THREE.MathUtils.lerp(
+    elevator.openState,
+    elevator.targetOpenState,
+    dt * doorSpeed
+  );
+
+}
 
       const axis = elevator.slideAxis;
       const slideDistance = elevator.slideDistance;
-      if (Array.isArray(elevator.glowMaterials)) {
-        for (const mat of elevator.glowMaterials) {
-          if (!mat) continue;
-          mat.emissiveIntensity = doorGlowPulse;
-        }
-      }
+this.updateElevatorPowerState(
+  elevator,
+  dt,
+  doorGlowPulse
+);
       if (Array.isArray(elevator.antMaterials)) {
         for (const ant of elevator.antMaterials) {
           if (!ant || !ant.texture) continue;

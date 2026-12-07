@@ -9,6 +9,8 @@ import { store, isSlowMo } from "./state.js";
 import { PhysicsManager } from "./physics.js";
 import { SceneManager, heatTex, lampGlowTex, loadGameAssets } from "./scene.js";
 import { UIManager } from "./ui.js";
+import { HUDManager } from "./hud.js";
+import { initUIScale } from "./ui-scale.js";
 import { InputManager } from "./input.js";
 import { ParticlePool, GameObject, MiniBeadPool } from "./utils.js";
 import { PlayerController } from "./player.js";
@@ -21,6 +23,14 @@ RectAreaLightUniformsLib.init();
 
 export class GoogleRoomApp {
   constructor() {
+    // Глобальное масштабирование интерфейса
+    initUIScale();
+    // ==========================================
+    // ИГРОВОЙ HUD
+    // ==========================================
+
+    this.hud = new HUDManager();
+    this.hud.setVisible(false);
     // === UI ДЛЯ ЗАТЕМНЕНИЯ ЭКРАНА (Fade) ===
     this.fadeScreen = document.createElement("div");
     this.fadeScreen.style.position = "absolute";
@@ -50,6 +60,9 @@ export class GoogleRoomApp {
 
     this.room1Tutorial = {
       step: 1,
+
+      // Количество действительно завершённых этапов.
+      completedStages: 0,
 
       state: "collecting",
 
@@ -125,6 +138,11 @@ export class GoogleRoomApp {
       1: {
         spawn: { x: 0, y: 0, z: 30 },
 
+        // Количество этапов для общего HUD-прогресса.
+        stageCount: 5,
+        showExitCamera: true,
+exitMarkerZ: 18,
+
         // Финальный лифт первого уровня — текущий лифт.
         exitTrigger: {
           xMin: -4.0,
@@ -136,7 +154,7 @@ export class GoogleRoomApp {
         // Единая конфигурация выходного лифта.
         exitElevator: {
           doorId: "room1_exit",
-                    doorPosition: { x: 0, z: 15 },
+          doorPosition: { x: 0, z: 15 },
 
           // Выход комнаты 1 доступен сразу.
           unlocked: false,
@@ -191,6 +209,12 @@ export class GoogleRoomApp {
       2: {
         spawn: { x: 0, y: 0, z: 11.25 },
 
+        // Количество этапов второй комнаты.
+      stageCount: 1,
+showExitCamera: false,
+exitFloorGlowOffset: 0.09,
+exitOutlineOffset: 0.088,
+
         // Новый выход уровня 2:
         // по центру дальней стены z = -37.5.
         exitTrigger: {
@@ -202,7 +226,7 @@ export class GoogleRoomApp {
 
         exitElevator: {
           doorId: "room2_exit",
-                    doorPosition: { x: 0, z: -37.5 },
+          doorPosition: { x: 0, z: -37.5 },
 
           // По умолчанию закрыт.
           // Разблокируется после решения головоломки.
@@ -309,6 +333,11 @@ export class GoogleRoomApp {
     this.bloomPass = this.sceneManager.bloomPass;
 
     this._tempVec = new THREE.Vector3();
+    // Векторы пространственного звука.
+
+    this._audioForward = new THREE.Vector3();
+    this._audioUp = new THREE.Vector3();
+    this._audioQuaternion = new THREE.Quaternion();
     this._tempSpread = new THREE.Vector3();
     this._tempDir = new THREE.Vector3();
     this._tempCannonVec = new CANNON.Vec3();
@@ -508,14 +537,11 @@ export class GoogleRoomApp {
         // Загрузка более раннего сектора создаёт новую игровую ветку:
         // его собственное состояние и состояния следующих комнат
         // должны начинаться заново.
-        if (levelId === 1) {
-          this.lockExitElevator(1);
-          this.lockExitElevator(2);
-        }
-
-        if (levelId === 2) {
-          this.lockExitElevator(2);
-        }
+      for (const id of Object.keys(this.levelConfigs).map(Number)) {
+  if (id >= levelId && this.levelConfigs[id].exitElevator) {
+    this.lockExitElevator(id);
+  }
+}
 
         this.saveProgress(levelId);
       },
@@ -1010,6 +1036,7 @@ export class GoogleRoomApp {
   }
 
   hardResetTransitions() {
+    this.roomFinale = null;
     // Инвалидируем все старые отложенные действия переходов.
     this.transitionResetToken = (this.transitionResetToken || 0) + 1;
 
@@ -1043,6 +1070,11 @@ export class GoogleRoomApp {
     this.roomExitHoldPos = null;
     this.elevatorStopStableTime = 0;
     this.isExitDoorClosingPending = false;
+    // Сброс звуковой последовательности лифта.
+
+    this.elevatorChimeTime = 0;
+    this.elevatorChimePlayed = false;
+    this.elevatorDoorSoundPlayed = false;
 
     if (this.fadeScreen) {
       this.fadeScreen.style.opacity = "0";
@@ -1263,7 +1295,7 @@ export class GoogleRoomApp {
     return config.exitElevator.activationZone;
   }
 
-    getExitDoorFrame(exitElevator) {
+  getExitDoorFrame(exitElevator) {
     const { doorPosition, approachPoint } = exitElevator;
     const dx = approachPoint.x - doorPosition.x;
     const dz = approachPoint.z - doorPosition.z;
@@ -1278,8 +1310,15 @@ export class GoogleRoomApp {
 
   isExitPassageBlocked(passage) {
     const {
-      x, z, normalX, normalZ, markerDistance,
-      doorHalfWidth, markerHalfWidth, cabinHalfWidth, cabinDepth,
+      x,
+      z,
+      normalX,
+      normalZ,
+      markerDistance,
+      doorHalfWidth,
+      markerHalfWidth,
+      cabinHalfWidth,
+      cabinDepth,
     } = passage;
 
     return this.levelBuilder.pushableObjects.some(({ body }) => {
@@ -1310,15 +1349,90 @@ export class GoogleRoomApp {
       const far = Math.min(farDepth, markerDistance);
       if (near >= far) return false;
 
-      const widthAt = (depthAlongPassage) => THREE.MathUtils.lerp(
-        doorHalfWidth,
-        markerHalfWidth,
-        depthAlongPassage / markerDistance,
-      );
+      const widthAt = (depthAlongPassage) =>
+        THREE.MathUtils.lerp(
+          doorHalfWidth,
+          markerHalfWidth,
+          depthAlongPassage / markerDistance,
+        );
       const halfWidth = Math.max(widthAt(near), widthAt(far));
 
       return side - halfSide < halfWidth && side + halfSide > -halfWidth;
     });
+  }
+
+  // ==========================================
+  // ПРОВЕРКА ПЕРЕКРЫТИЯ КРИСТАЛЛА
+  // ==========================================
+
+  isExitMarkerOccludedByObject(marker) {
+    if (!marker?.visible) return false;
+
+    // Создаём вспомогательные объекты
+    // только один раз.
+
+    if (!this.exitMarkerOcclusionRay) {
+      this.exitMarkerOcclusionRay = new THREE.Raycaster();
+
+      this.exitMarkerCameraPosition = new THREE.Vector3();
+
+      this.exitMarkerWorldPosition = new THREE.Vector3();
+
+      this.exitMarkerRayDirection = new THREE.Vector3();
+    }
+
+    const raycaster = this.exitMarkerOcclusionRay;
+
+    const origin = this.exitMarkerCameraPosition;
+    const target = this.exitMarkerWorldPosition;
+    const direction = this.exitMarkerRayDirection;
+
+    this.camera.getWorldPosition(origin);
+    marker.getWorldPosition(target);
+
+    direction.subVectors(target, origin);
+
+    const distance = direction.length();
+
+    if (distance < 0.01) return false;
+
+    direction.normalize();
+
+    raycaster.set(origin, direction);
+
+    raycaster.near = 0;
+    raycaster.far = distance;
+
+    // ========================================
+    // ПОДВИЖНЫЕ ОБЪЕКТЫ
+    // ========================================
+
+    const obstacles = this.levelBuilder.pushableObjects
+      .map((item) => item.mesh)
+      .filter((mesh) => mesh?.visible);
+
+    const obstacleHit = raycaster.intersectObjects(obstacles, false)[0];
+
+    if (!obstacleHit) return false;
+
+    // ========================================
+    // СТЕНЫ И ДВЕРИ
+    // ========================================
+
+    const walls = this.sceneManager.walls
+      .map((item) => item.mesh)
+      .filter(Boolean);
+
+    const wallHit = raycaster.intersectObjects(walls, false)[0];
+
+    // Если перед кубом находится стена,
+    // пунктир не показываем.
+
+    if (wallHit && wallHit.distance < obstacleHit.distance) {
+      return false;
+    }
+
+    return true;
   }
 
   updateExitPassage(dt = 0) {
@@ -1329,7 +1443,6 @@ export class GoogleRoomApp {
     const exitElevator = this.getCurrentExitElevator();
     if (!zone || !exitElevator) return false;
 
-    const tutorialExit = this.currentLevelId === 1;
     let marker = this.exitElevatorMarker;
     if (
       marker?.parent?.parent !== this.levelBuilder.currentRoomGroup ||
@@ -1338,34 +1451,48 @@ export class GoogleRoomApp {
       marker = null;
     }
 
-    if (tutorialExit) {
-      if (!marker || (!marker.visible && !marker.userData.collected)) {
-        return false;
-      }
-    } else {
-      const unlocked = this.isExitElevatorUnlocked();
-      if (!marker && unlocked) {
-        marker = this.createExitElevatorMarker(exitElevator, zone);
-      }
-      if (!marker) return false;
+    if (!marker || (!marker.visible && !marker.userData.collected)) {
+      return false;
+    }
 
-      marker.visible = unlocked && !this.isElevatorSequenceActive;
-      if (!unlocked) {
-        marker.userData.outline.visible = false;
-        marker.userData.needsReentry = false;
-        return false;
-      }
-
+    if (marker.visible && this.currentLevelId !== 1) {
       const hover = marker.userData.hover;
+
       hover.time += dt;
+
       marker.rotation.y = (hover.time * 2 * Math.PI) / 8;
+
       marker.position.y =
         hover.baseY + 0.12 * Math.sin((hover.time * 2 * Math.PI) / 2.5);
     }
-
     const { passage, outline } = marker.userData;
     const blocked = this.isExitPassageBlocked(passage);
     outline.visible = blocked;
+
+    // ==========================================
+    // СОСТОЯНИЕ ДИСПЛЕЯ ВЫХОДНОГО ЛИФТА
+    // ==========================================
+
+  if (
+  marker.visible &&
+  !marker.userData.collected &&
+  !this.isElevatorSequenceActive
+) {
+      this.levelBuilder.setElevatorDisplayState(exitElevator.doorId, {
+        mode: blocked ? "blocked" : "next",
+        nextLevelNumber: this.getNextLevelId(),
+      });
+    }
+    // Пунктир отображается только при
+    // заблокированном выходе и перекрытии
+    // кристалла подвижным объектом.
+
+    const occludedEdges = marker.userData.occludedEdges;
+
+    if (occludedEdges) {
+      occludedEdges.visible =
+        blocked && marker.visible && this.isExitMarkerOccludedByObject(marker);
+    }
     if (blocked) {
       const phase = (performance.now() / 3600) * 2 * Math.PI;
       outline.material.opacity = 0.12 + 0.04 * Math.cos(phase);
@@ -1374,9 +1501,178 @@ export class GoogleRoomApp {
     const [crystal, edges] = marker.children;
     const edgeColor = blocked ? 0xffca54 : 0x98ffb8;
     crystal.material.color.setHex(blocked ? 0xe0ddd6 : 0xd6e0d9);
-    edges.material.color.setHex(edgeColor);
+    edges.material.color.setHex(edgeColor).multiplyScalar(0.45);
+
     edges.material.emissive.setHex(edgeColor);
-    edges.material.emissiveIntensity = 0.3;
+
+    edges.material.emissiveIntensity = 0.16;
+
+    // ==========================================
+    // МАТЕРИАЛИЗАЦИЯ ЗЕЛЁНОГО КРИСТАЛЛА
+    // ==========================================
+
+    const revealProgress = marker.userData.revealProgress;
+
+    if (revealProgress !== undefined) {
+      const baseScale = marker.userData.revealBaseScale;
+
+      if (blocked || revealProgress >= 1) {
+        // Возвращаем стандартный внешний вид.
+        // Жёлтый кристалл не материализуется.
+
+        if (Number.isFinite(baseScale)) {
+          marker.scale.setScalar(baseScale);
+        }
+
+        crystal.material.opacity = marker.userData.faceOpacity;
+        edges.material.emissiveIntensity = 0.16;
+
+        delete marker.userData.revealProgress;
+        delete marker.userData.revealBaseScale;
+      } else if (baseScale !== undefined) {
+        const t = revealProgress;
+
+        // Плавное увеличение до обычного размера.
+
+        const growth = THREE.MathUtils.smoothstep(t, 0.0, 0.65);
+
+        marker.scale.setScalar(
+          baseScale * THREE.MathUtils.lerp(0.25, 1.0, growth),
+        );
+
+        // Постепенное проявление граней.
+
+        const faceReveal = THREE.MathUtils.smoothstep(t, 0.3, 0.6);
+
+        crystal.material.opacity = marker.userData.faceOpacity * faceReveal;
+
+        // Проявление свечения рёбер.
+
+        const edgeReveal = THREE.MathUtils.smoothstep(t, 0.0, 0.3);
+
+        // Мягкий энергетический импульс.
+
+        const pulseProgress = THREE.MathUtils.clamp((t - 0.6) / 0.4, 0, 1);
+
+        const pulse = Math.sin(Math.PI * pulseProgress);
+
+        edges.material.emissiveIntensity = 0.16 * edgeReveal + 0.65 * pulse;
+      }
+    }
+
+    // ==========================================
+    // СВЕЧЕНИЕ ВЫХОДНОГО КРИСТАЛЛА
+    // ==========================================
+
+    const data = marker.userData;
+
+    const coreProgress = blocked ? 1 : (data.revealProgress ?? 1);
+
+    const coreReveal = THREE.MathUtils.smoothstep(coreProgress, 0.2, 0.65);
+
+    const energyCore = data.energyCore;
+    const innerGlow = data.energyInnerGlow;
+    const aura = data.energyAura;
+
+    // ==========================================
+    // ЭНЕРГЕТИЧЕСКОЕ ДЫХАНИЕ КРИСТАЛЛА
+    // ==========================================
+
+    const breathDuration = 4.0;
+
+    const breath =
+      (1 + Math.cos((data.hover.time * Math.PI * 2) / breathDuration)) * 0.5;
+
+    const breathSize = 0.65 + breath * 0.35;
+
+    const breathBrightness = 0.5 + breath * 0.5;
+
+    // Ориентируем градиенты к камере.
+
+    if (energyCore && innerGlow && aura) {
+      this.camera.getWorldQuaternion(data.glowQuaternion);
+
+      marker.getWorldQuaternion(data.glowParentQuaternion);
+
+      data.glowParentQuaternion.invert();
+
+      data.glowQuaternion.premultiply(data.glowParentQuaternion);
+
+      energyCore.quaternion.copy(data.glowQuaternion);
+
+      innerGlow.quaternion.copy(data.glowQuaternion);
+
+      aura.quaternion.copy(data.glowQuaternion);
+
+      // Яркое маленькое ядро.
+
+      energyCore.material.color.setHex(edgeColor).multiplyScalar(1.3);
+
+      energyCore.material.opacity = 0.55 * coreReveal * breathBrightness;
+
+      energyCore.scale.setScalar(breathSize);
+
+      // Мягкое внутреннее свечение.
+
+      innerGlow.material.color.setHex(edgeColor);
+
+      innerGlow.material.opacity = 0.45 * coreReveal * breathBrightness;
+
+      innerGlow.scale.setScalar(breathSize);
+
+      // Рассеянное внешнее свечение.
+
+      aura.material.color.setHex(edgeColor);
+
+      aura.material.opacity = 0.22 * coreReveal * breathBrightness;
+
+      aura.scale.setScalar(breathSize);
+    }
+
+    // Слабое собственное свечение стекла.
+
+    crystal.material.emissive.setHex(edgeColor);
+
+    crystal.material.emissiveIntensity = 0.18 * coreReveal * breathBrightness;
+
+    // ==========================================
+    // ДЫШАЩЕЕ СВЕЧЕНИЕ НА ПОЛУ
+    // ==========================================
+
+    const floorGlow = data.floorGlow;
+
+    if (floorGlow) {
+     const floorOffset =
+  this.getCurrentLevelConfig().exitFloorGlowOffset ?? 0.045;
+
+      const markerScale = marker.scale.x;
+
+      floorGlow.position.set(
+        0,
+        (this.levelBuilder.floorY + floorOffset - marker.position.y) /
+          markerScale,
+        0,
+      );
+
+      const hoverOffset = marker.position.y - data.hover.baseY;
+
+      const heightFactor = THREE.MathUtils.clamp(hoverOffset / 0.12, -1, 1);
+
+      // При подъёме световое пятно расширяется.
+
+      const glowSpread = 1.0 + heightFactor * 0.08;
+
+      floorGlow.scale.setScalar(glowSpread / markerScale);
+
+      floorGlow.material.color.setHex(edgeColor);
+
+      // При опускании пятно становится ярче.
+
+      const glowBrightness = 1.0 - heightFactor * 0.12;
+
+      floorGlow.material.opacity =
+        0.45 * coreReveal * glowBrightness * breathBrightness;
+    }
 
     const { x, z } = playerBody.position;
     const insideMarker =
@@ -1392,8 +1688,9 @@ export class GoogleRoomApp {
 
     const waiting = blocked || marker.userData.needsReentry === true;
     marker.userData.active =
-      tutorialExit &&
-      this.room1Tutorial.state === "collecting" &&
+      marker.visible &&
+      !this.roomFinale &&
+      !this.isElevatorSequenceActive &&
       !marker.userData.collected &&
       !waiting;
 
@@ -1486,6 +1783,7 @@ export class GoogleRoomApp {
     // ==========================================
 
     this.room1Tutorial.step = 1;
+    this.room1Tutorial.completedStages = 0;
     this.room1Tutorial.finale = null;
     this.room1Tutorial.exitMarker = null;
     this.room1Tutorial.state = "collecting";
@@ -1572,6 +1870,7 @@ export class GoogleRoomApp {
       }
 
       this.room1Tutorial.step = 5;
+      this.room1Tutorial.completedStages = 4;
       this.room1Tutorial.state = "collecting";
       this.room1Tutorial.targetCount = builder.room1TutorialMarkers.filter(
         (marker) => marker.userData.stage5Role,
@@ -1616,10 +1915,11 @@ export class GoogleRoomApp {
           continue;
         }
 
-        audioManager?.playShelfMove(0.42);
+        const position = platform.mesh.getWorldPosition(new THREE.Vector3());
+
+        audioManager?.playShelfExtend(position, duration);
       }
     }
-
     animation.completionAction = completionAction;
   }
 
@@ -1643,11 +1943,23 @@ export class GoogleRoomApp {
     // ==========================================
 
     if (step === 2) {
+      // Пространственные звуки подъёмников.
+
+      const platforms = this.levelBuilder.room1TutorialPlatforms;
+
+      platforms.forEach((platform, index) => {
+        const position = platform.mesh.getWorldPosition(new THREE.Vector3());
+
+        position.y = this.levelBuilder.floorY;
+
+        audioManager.playPlatformMove(position, index * 0.05, "forward");
+      });
+
       this.startRoom1PlatformAnimation({
         platforms: this.levelBuilder.room1TutorialPlatforms,
 
         direction: "forward",
-        duration: 0.75,
+        duration: 1.1,
 
         completionAction: "unlock_player",
       });
@@ -1692,52 +2004,142 @@ export class GoogleRoomApp {
     console.log(`[ROOM 1] Tutorial step ${step} started.`);
   }
 
-  updateRoom1FinaleCamera(dt) {
-    const tutorial = this.room1Tutorial;
-    const finale = tutorial.finale;
-    const pivot = this.cameraPivot;
+  startRoomFinale() {
+    if (this.roomFinale) return;
 
-    const turnDuration = 1.6;
-    const holdDuration = 0.3;
+    const elevator = this.getCurrentExitElevator();
+    const zone = this.getCurrentExitActivationZone();
+
+    if (!elevator || !zone) return;
+
+  const config = this.getCurrentLevelConfig();
+const showExitCamera = config.showExitCamera === true;
+
+const player = this.playerController;
+
+if (showExitCamera) {
+  player.isLocked = true;
+  player.body.velocity.x = 0;
+  player.body.velocity.z = 0;
+  player.body.angularVelocity.set(0, 0, 0);
+}
+
+const exitMarker = this.createExitElevatorMarker(
+  elevator,
+  zone,
+  config.exitMarkerZ ?? zone.z,
+);
+
+    if (this.currentLevelId === 1) {
+      exitMarker.userData.stage5Role = "exit";
+      this.levelBuilder.room1TutorialMarkers.push(exitMarker);
+      this.room1Tutorial.state = "showing_exit";
+    }
+
+   this.roomFinale = {
+  showExitCamera,
+  time: 0,
+      startYaw: this.cameraPivot.rotation.y,
+      startPitch: this.cameraPivot.rotation.x,
+      marker: exitMarker,
+      revealed: false,
+    };
+  }
+
+  updateRoomFinaleCamera(dt) {
+    const finale = this.roomFinale;
+    if (!finale) return;
+
+    const pivot = this.cameraPivot;
+   const turnDuration = finale.showExitCamera ? 1.6 : 0;
+    const revealDuration = 1.0;
     finale.time += dt;
 
-    const dx = finale.marker.position.x - pivot.position.x;
-    const dy = finale.marker.position.y - pivot.position.y;
-    const dz = finale.marker.position.z - pivot.position.z;
+if (finale.showExitCamera) {
+  const dx = finale.marker.position.x - pivot.position.x;
+  const dy = finale.marker.position.y - pivot.position.y;
+  const dz = finale.marker.position.z - pivot.position.z;
 
-    const targetYaw = Math.atan2(-dx, -dz);
-    const targetPitch = Math.atan2(dy, Math.hypot(dx, dz));
+  const targetYaw = Math.atan2(-dx, -dz);
+  const targetPitch = Math.atan2(dy, Math.hypot(dx, dz));
 
-    // Выбираем короткий путь, даже если мышью сделали несколько оборотов.
-    const yawDifference = targetYaw - finale.startYaw;
-    const shortestYaw = Math.atan2(
-      Math.sin(yawDifference),
-      Math.cos(yawDifference),
-    );
+  // Выбираем короткий путь поворота камеры.
+  const yawDifference = targetYaw - finale.startYaw;
 
-    const t = THREE.MathUtils.smoothstep(finale.time, 0, turnDuration);
-    pivot.rotation.set(
-      THREE.MathUtils.lerp(finale.startPitch, targetPitch, t),
-      finale.startYaw + shortestYaw * t,
-      0,
-      "YXZ",
-    );
+  const shortestYaw = Math.atan2(
+    Math.sin(yawDifference),
+    Math.cos(yawDifference),
+  );
+
+  const t = THREE.MathUtils.smoothstep(
+    finale.time,
+    0,
+    turnDuration
+  );
+
+  pivot.rotation.set(
+    THREE.MathUtils.lerp(finale.startPitch, targetPitch, t),
+    finale.startYaw + shortestYaw * t,
+    0,
+    "YXZ",
+  );
+}
 
     this.cameraController.update(dt, this.playerController.mesh.position);
+
+    // ==========================================
+    // ПОЯВЛЕНИЕ КРИСТАЛЛА ВЫХОДА
+    // ==========================================
 
     if (!finale.revealed && finale.time >= turnDuration) {
       finale.revealed = true;
       finale.marker.visible = true;
+
+      // Сохраняем оригинальный размер кристалла.
+
+      finale.marker.userData.revealBaseScale = finale.marker.scale.x;
+
+      finale.marker.userData.revealProgress = 0;
+
       this.updateExitPassage();
-      this.levelBuilder.activateExitElevator(1);
-      audioManager?.playUI("biosClick");
+
+      // Пространственный звук материализации.
+
+      if (finale.marker.visible) {
+        finale.marker.getWorldPosition(this._tempVec);
+
+        audioManager.playExitCrystalSpawn(this._tempVec);
+      }
     }
 
-    if (finale.time >= turnDuration + holdDuration) {
-      this.playerController.isLocked = false;
-      tutorial.state = "collecting";
-      tutorial.finale = null;
+    // ==========================================
+    // ПРОГРЕСС МАТЕРИАЛИЗАЦИИ
+    // ==========================================
+
+    if (
+      finale.revealed &&
+      finale.marker.userData.revealBaseScale !== undefined
+    ) {
+      finale.marker.userData.revealProgress = THREE.MathUtils.clamp(
+        (finale.time - turnDuration) / revealDuration,
+        0,
+        1,
+      );
     }
+
+    // Возвращаем управление после материализации.
+
+  if (finale.time >= turnDuration + revealDuration) {
+  if (finale.showExitCamera) {
+    this.playerController.isLocked = false;
+  }
+
+  if (this.currentLevelId === 1) {
+    this.room1Tutorial.state = "collecting";
+  }
+
+  this.roomFinale = null;
+}
   }
 
   collectRoom1TutorialMarker(marker) {
@@ -1754,19 +2156,40 @@ export class GoogleRoomApp {
 
     const stage5Role = marker.userData.stage5Role;
 
-    if (stage5Role !== "upper") {
-      audioManager?.playUI("biosClick");
+    // Подбор обычного или выходного кристалла.
+    // Верхний маркер Stage 5 обрабатывается отдельно.
+
+    if (stage5Role !== "exit" && stage5Role !== "upper") {
+      audioManager?.playCrystalCollect();
     }
+
     const route = marker.userData.powerRoute;
+
     if (route) {
       route.time = 0;
+
+      // Звук передачи энергии к центру.
+
+      const disk = this.levelBuilder.room1TutorialPowerDisk;
+
+      if (disk) {
+        const from = marker.getWorldPosition(new THREE.Vector3());
+
+        const to = disk.mesh.getWorldPosition(new THREE.Vector3());
+
+        from.y = this.levelBuilder.floorY + 0.15;
+        to.y = this.levelBuilder.floorY + 0.15;
+
+        audioManager.playEnergyTravel(from, to, 0.85);
+      }
+
       if (route.rim) {
         route.rim.emissive.setHex(0x79dcff);
         route.rim.emissiveIntensity = 0.65;
       }
+
       return;
     }
-
     // ==========================================
     // ЭТАП 3 — ПОСЛЕДОВАТЕЛЬНЫЙ МАРШРУТ
     // ==========================================
@@ -1784,7 +2207,7 @@ export class GoogleRoomApp {
         this.startRoom1PlatformAnimation({
           platforms: [routeShelves[nextIndex]],
           direction: "forward",
-          duration: 0.65,
+          duration: 0.8,
           completionAction: "stage3_next_shelf_ready",
         });
         return;
@@ -1799,7 +2222,7 @@ export class GoogleRoomApp {
       this.startRoom1PlatformAnimation({
         platforms: [this.levelBuilder.room1TutorialStage3FinishShelf],
         direction: "forward",
-        duration: 0.65,
+        duration: 0.8,
         completionAction: "stage3_finish_shelf_ready",
       });
       return;
@@ -1857,32 +2280,20 @@ export class GoogleRoomApp {
       // СОБРАН ВЕРХНИЙ МАРКЕР
       // ------------------------------------------
 
-      if (role === "upper") {
-        const player = this.playerController;
-        player.isLocked = true;
-        player.body.velocity.x = 0;
-        player.body.velocity.z = 0;
-        player.body.angularVelocity.set(0, 0, 0);
+   if (role === "upper") {
+  // Звук подбора финального пламени.
+  audioManager.playFlameCollect();
 
-               const exitMarker = this.createExitElevatorMarker(
-          this.getCurrentExitElevator(),
-          this.getCurrentExitActivationZone(),
-          18,
-        );
+  // Фиксируем завершение пятого этапа.
+  this.completeRoom1Stage();
 
-        exitMarker.userData.stage5Role = "exit";
-        this.levelBuilder.room1TutorialMarkers.push(exitMarker);
+  // Финальное пламя Room 1.
+  this.finishRoom1HUDStage();
 
-        this.room1Tutorial.finale = {
-          time: 0,
-          startYaw: this.cameraPivot.rotation.y,
-          startPitch: this.cameraPivot.rotation.x,
-          marker: exitMarker,
-          revealed: false,
-        };
-        this.room1Tutorial.state = "showing_exit";
-        return;
-      }
+  // Запускаем общую механику завершения комнаты.
+  this.startRoomFinale();
+  return;
+}
 
       if (role === "exit") {
         this.room1Tutorial.state = "finished";
@@ -1945,7 +2356,10 @@ export class GoogleRoomApp {
 
       if (previousTime <= startTime) {
         shelf.marker?.userData.stage3Indicator?.color.setHex(0x48565f);
-        audioManager?.playShelfMove(0.42);
+
+        const position = shelf.mesh.getWorldPosition(new THREE.Vector3());
+
+        audioManager?.playShelfExtend(position, shelfDuration, "reverse");
       }
 
       const progress =
@@ -1964,6 +2378,588 @@ export class GoogleRoomApp {
       shelves.length === 0 ||
       time >= (shelves.length - 1) * shelfDelay + shelfDuration
     );
+  }
+
+  // ==========================================
+  // СИНХРОНИЗАЦИЯ ДИСПЛЕЯ ВЫХОДНОГО ЛИФТА
+  // ==========================================
+
+  updateExitElevatorDisplay() {
+    if (
+      !this.isGameActive ||
+      this.isPreparingGame ||
+      this.isResetting ||
+      this.isExitingToMenu ||
+      this.isElevatorSequenceActive
+    ) {
+      return;
+    }
+
+    const builder = this.levelBuilder;
+
+    const config = this.getCurrentLevelConfig();
+
+    const doorId = config.exitElevator?.doorId;
+
+    if (!builder || !doorId) return;
+
+    const elevator = builder.getRoomElevator(doorId);
+
+    if (!elevator?.displayState) return;
+
+    // Получаем реальный прогресс комнаты.
+
+    const progress = this.getRoomProgress();
+
+    // У комнаты пока нет настроенных этапов.
+
+    if (progress.total <= 0) return;
+
+    // Не перезаписываем уже активированный
+    // дисплей NEXT.
+
+    const mode = elevator.displayState.mode;
+
+    if (mode === "next" || mode === "transition" || mode === "blocked") {
+      return;
+    }
+
+    builder.setElevatorDisplayState(doorId, {
+      mode: progress.isComplete ? "complete" : "locked",
+
+      completed: progress.completed,
+
+      total: progress.total,
+
+      nextLevelNumber: config.nextLevelId,
+    });
+  }
+
+  // ==========================================
+  // ОБЩИЙ ИГРОВОЙ ПРОГРЕСС КОМНАТЫ
+  // ==========================================
+
+  getRoomProgress(levelId = this.currentLevelId) {
+    const config = this.levelConfigs[levelId];
+
+    const total = config?.stageCount || 0;
+
+    let completed = 0;
+
+    // ROOM 1
+
+    if (levelId === 1) {
+      completed = this.room1Tutorial?.completedStages || 0;
+    }
+
+    // ROOM 2
+    else if (levelId === 2) {
+      completed =
+        this.levelBuilder?.currentRoomId === 2 &&
+        this.levelBuilder.room2CompletionFlame?.userData.collected === true
+          ? 1
+          : 0;
+    }
+
+    completed = Math.max(0, Math.min(total, completed));
+
+    return {
+      completed,
+      total,
+
+      isComplete: total > 0 && completed === total,
+    };
+  }
+
+  // ==========================================
+  // ФИКСАЦИЯ ЗАВЕРШЕНИЯ ЭТАПА ROOM 1
+  // ==========================================
+
+  completeRoom1Stage() {
+    const tutorial = this.room1Tutorial;
+
+    const total = this.levelConfigs[1]?.stageCount || 0;
+
+    if (!tutorial || total <= 0) {
+      return;
+    }
+
+    tutorial.completedStages = Math.min(
+      total,
+
+      Math.max(tutorial.completedStages, tutorial.step),
+    );
+  }
+
+  // ==========================================
+  // ЗАВЕРШЕНИЕ ТЕКУЩЕЙ ЗАДАЧИ HUD
+  // ==========================================
+
+  finishRoom1HUDStage() {
+    if (!this.hud) return;
+
+    const step = this.room1Tutorial.step;
+
+    // Один этап — одна анимация завершения.
+    if (this.hudCompletion?.step === step) {
+      return;
+    }
+
+    const duration = this.hud.playCompletion("crystals", step - 1);
+
+    // На последнем этапе подложка исчезает
+    // одновременно с перелётом пламени.
+
+    const stageCount = this.levelConfigs[this.currentLevelId]?.stageCount || 0;
+
+    if (stageCount > 0 && step === stageCount) {
+      this.hud.fadeOutModule("crystals");
+    }
+
+    this.hudCompletion = {
+      step,
+      until: performance.now() + duration,
+      released: false,
+    };
+  }
+
+  // ==========================================
+  // СИНХРОНИЗАЦИЯ ИГРОВОГО HUD
+  // ==========================================
+
+  updateGameHUD() {
+    if (!this.hud) return;
+
+    // HUD отображается только во время игры.
+    const visible =
+      this.isGameActive &&
+      !this.isPaused &&
+      !this.isIntroPlaying &&
+      !this.isPreparingGame &&
+      !this.isResetting &&
+      !this.isExitingToMenu &&
+      !this.isElevatorSequenceActive;
+
+    this.hud.setVisible(visible);
+
+    if (!visible) {
+      if (this.hudCompletion && !this.hudCompletion.released) {
+        if (this.hudCompletion.step === 5) {
+          this.hud.removeModule("crystals");
+        } else {
+          this.hud.emptyModule("crystals");
+        }
+
+        this.hudCompletion.released = true;
+      }
+
+      return;
+    }
+
+    // ==========================================
+    // ROOM 1
+    // ==========================================
+
+    if (this.currentLevelId === 1) {
+      const tutorial = this.room1Tutorial;
+      const builder = this.levelBuilder;
+
+      if (!tutorial || !builder) return;
+
+      // ==========================================
+      // РАННЕЕ ОТОБРАЖЕНИЕ HUD STAGE 4
+      // ==========================================
+
+      const stage4Cubes = builder.room1TutorialStage4Cubes || [];
+
+      const showStage4DuringTransition =
+        tutorial.state === "stage3_to_4" &&
+        stage4Cubes.length === 4 &&
+        stage4Cubes.every((cube) => cube.hasLanded === true);
+
+      // ==========================================
+      // ОБЩИЙ ПРОГРЕСС ROOM 1
+      // ==========================================
+
+      // Получаем реальный прогресс комнаты.
+
+      const roomProgress = this.getRoomProgress();
+
+      const stageCount = roomProgress.total;
+
+      const completedStages = roomProgress.completed;
+
+      // HUD самостоятельно управляет
+      // визуальной задержкой отображения.
+
+      const completion = this.hudCompletion;
+
+      // ==========================================
+      // ОЖИДАНИЕ ПОСАДКИ ПЛАМЕНИ
+      // ==========================================
+
+      if (
+        completion &&
+        !completion.released &&
+        performance.now() < completion.until
+      ) {
+        // Пока огонёк летит, его целевая
+        // ячейка должна оставаться пустой.
+
+        this.hud.setRoomProgress(
+          stageCount,
+
+          Math.min(completedStages, completion.step - 1),
+        );
+
+        return;
+      }
+
+      // ==========================================
+      // ОБНОВЛЕНИЕ ЦЕНТРАЛЬНОГО ПРОГРЕССА
+      // ==========================================
+
+      this.hud.setRoomProgress(stageCount, completedStages);
+
+      // ==========================================
+      // ЗАВЕРШЕНИЕ ВИЗУАЛЬНОГО ПЕРЕХОДА
+      // ==========================================
+
+      if (completion) {
+        if (!completion.released) {
+          // Центральный огонёк уже заполнен.
+          // Запускаем эффект посадки.
+
+          this.hud.finishStageFlight();
+
+          if (completion.step === stageCount) {
+            // ======================================
+            // ФИНАЛЬНОЕ ЗАВЕРШЕНИЕ КОМНАТЫ
+            // ======================================
+
+            // Волна по всем собранным огонькам.
+
+            this.hud.playRoomCompletion();
+          } else {
+            // Сохраняем пустую подложку
+            // для следующей задачи.
+
+            this.hud.emptyModule("crystals");
+          }
+
+          completion.released = true;
+        }
+
+        // Ожидаем начала следующего этапа.
+        // Исключение — переход Stage 3 -> Stage 4,
+        // когда все кубы уже приземлились.
+
+        if (tutorial.step === completion.step) {
+          if (!showStage4DuringTransition) {
+            return;
+          }
+        } else {
+          this.hudCompletion = null;
+        }
+      }
+      // ==========================================
+      // ПЕРЕХОД STAGE 4 -> STAGE 5
+      // ==========================================
+
+      if (tutorial.state === "stage4_to_5") {
+        this.hud.emptyModule("crystals");
+        return;
+      }
+
+      // ==========================================
+      // STAGE 4 — ЦВЕТНЫЕ КУБЫ
+      // ==========================================
+
+      if (tutorial.step === 4 || showStage4DuringTransition) {
+        const zones = builder.room1TutorialStage4Zones || [];
+
+        if (zones.length !== 4) {
+          this.hud.emptyModule("crystals");
+          return;
+        }
+
+        // Постоянный порядок делений.
+        // Не зависит от порядка установки кубов.
+
+        const colorOrder = ["red", "blue", "green", "yellow"];
+
+        const items = colorOrder.map((id) => {
+          const zone = zones.find((item) => item.id === id);
+
+          return {
+            // Получаем цвет непосредственно
+            // из материала игровой площадки.
+
+            color: zone?.targetColor
+              ? `#${zone.targetColor.getHexString()}`
+              : "#79dcff",
+
+            active: zone?.occupiedByCorrectCube === true,
+          };
+        });
+
+        // Используем существующую подложку.
+
+        this.hud.addModule("crystals", {
+          icon: "cubes",
+          showLabel: false,
+          finalIcon: "flame",
+        });
+
+        this.hud.setModuleIcon("crystals", "cubes");
+
+        this.hud.setColoredSegments("crystals", items);
+
+        // ========================================
+        // СОСТОЯНИЕ ПЛАМЕНИ STAGE 4
+        // ========================================
+
+        const goal = builder.room1TutorialGoal;
+
+        const flameActive =
+          items.every((item) => item.active) &&
+          goal?.visible === true &&
+          (goal?.userData.active === true ||
+            tutorial.state === "goal_approaching");
+
+        this.hud.setFinalIconActive("crystals", flameActive);
+
+        this.hud.showModuleContent("crystals");
+
+        return;
+      }
+
+      let current = 0;
+      let total = 0;
+
+      // ==========================================
+      // STAGE 1, 2, 3
+      // ==========================================
+
+      if (tutorial.step >= 1 && tutorial.step <= 3) {
+        current = tutorial.collected;
+        total = tutorial.targetCount;
+      }
+
+      // ==========================================
+      // STAGE 5
+      // Только два нижних кристалла.
+      // ==========================================
+
+      if (tutorial.step === 5) {
+        const markers = builder.room1TutorialMarkers || [];
+
+        const lowerMarkers = markers.filter(
+          (marker) =>
+            marker.userData.stage5Role === "lowerLeft" ||
+            marker.userData.stage5Role === "lowerRight",
+        );
+
+        total = lowerMarkers.length;
+
+        current = lowerMarkers.filter(
+          (marker) => marker.userData.collected === true,
+        ).length;
+      }
+
+      // Нет активного условия — нет модуля.
+      if (total <= 0) {
+        this.hud.emptyModule("crystals");
+        return;
+      }
+
+      // Создаём модуль, если его ещё нет.
+      this.hud.addModule("crystals", {
+        icon: "crystals",
+
+        labelEN: "CRYSTALS",
+        labelRU: "КРИСТАЛЛЫ",
+
+        showLabel: false,
+
+        finalIcon: "flame",
+      });
+
+      this.hud.setModuleIcon("crystals", "crystals");
+
+      this.hud.setCounter("crystals", current, total);
+
+      // ==========================================
+      // СОСТОЯНИЕ ФИНАЛЬНОГО ПЛАМЕНИ
+      // ==========================================
+
+      const goal = builder.room1TutorialGoal;
+
+      const flameActive =
+        total > 0 &&
+        current === total &&
+        goal?.visible === true &&
+        (goal?.userData.active === true ||
+          tutorial.state === "goal_approaching");
+
+      this.hud.setFinalIconActive("crystals", flameActive);
+
+      // Плавно заполняем существующую панель
+      // данными новой задачи.
+
+      this.hud.showModuleContent("crystals");
+
+      return;
+    }
+
+    // ==========================================
+    // ROOM 2
+    // ==========================================
+
+    if (this.currentLevelId === 2) {
+      const builder = this.levelBuilder;
+
+      if (!builder) return;
+
+      const solved = builder.room2PuzzleSolved === true;
+      const flame = builder.room2CompletionFlame;
+      const completed = flame?.userData.collected === true;
+
+      // Пока пламя летит, центральная ячейка остаётся пустой.
+      if (completed && performance.now() < flame.userData.hudCompletionUntil) {
+        this.hud.setRoomProgress(1, 0);
+        return;
+      }
+
+      this.hud.setRoomProgress(1, completed ? 1 : 0);
+
+      if (completed) {
+        if (!flame.userData.hudCompletionReleased) {
+          this.hud.finishStageFlight();
+          this.hud.playRoomCompletion();
+
+          flame.userData.hudCompletionReleased = true;
+        }
+
+        this.hud.removeModule("crystals");
+        return;
+      }
+
+      this.hud.addModule("crystals", {
+        icon: "cubes",
+        showLabel: false,
+        finalIcon: "flame",
+      });
+
+      this.hud.setModuleIcon("crystals", "cubes");
+
+      this.hud.setColoredSegments("crystals", [
+        {
+          color: "#ff4949",
+          active: solved,
+        },
+      ]);
+
+      this.hud.setFinalIconActive(
+        "crystals",
+        solved && flame?.visible === true,
+      );
+
+      this.hud.showModuleContent("crystals");
+
+      return;
+    }
+
+    // В остальных комнатах пока нет
+    // подключённых HUD-индикаторов.
+
+    this.hud.removeModule("crystals");
+    this.hud.removeRoomProgress();
+  }
+
+  isPlayerInsideRoomMarker(marker) {
+    if (!marker) return false;
+    if (!marker.visible) return false;
+    if (!marker.userData.active) return false;
+
+    const playerBody = this.playerController?.body;
+    if (!playerBody) return false;
+
+    const dx = playerBody.position.x - marker.position.x;
+    const dz = playerBody.position.z - marker.position.z;
+
+    const radius = marker.userData.radius ?? 1.5;
+
+    const triggerY =
+      marker.userData.triggerY ??
+      marker.position.y + (CONFIG.PLAYER.RADIUS || 1.5);
+
+    const dy = playerBody.position.y - triggerY;
+
+    const insideHorizontal = dx * dx + dz * dz <= radius * radius;
+
+    const insideVertical = Math.abs(dy) <= 0.9;
+
+    return insideHorizontal && insideVertical;
+  }
+
+  updateRoomExitCrystal() {
+    // Room 1 пока использует существующий
+    // механизм подбора внутри обучения.
+    if (this.currentLevelId === 1) return;
+
+    if (!this.isGameActive) return;
+    if (this.isPaused) return;
+    if (this.isExitingToMenu) return;
+    if (this.roomFinale) return;
+    if (this.isElevatorSequenceActive) return;
+
+    const marker = this.exitElevatorMarker;
+
+    if (!this.isPlayerInsideRoomMarker(marker)) return;
+
+    marker.userData.active = false;
+    marker.userData.collected = true;
+    marker.visible = false;
+
+    this.unlockExitElevator(this.currentLevelId);
+  }
+
+  updateRoom2Completion(dt) {
+    if (this.currentLevelId !== 2) return;
+    if (!this.isGameActive) return;
+    if (this.isPaused) return;
+    if (this.isExitingToMenu) return;
+    if (this.isElevatorSequenceActive) return;
+
+    const flame = this.levelBuilder?.room2CompletionFlame;
+
+    if (!flame?.visible) return;
+
+    // Анимация пламени.
+    if (flame.userData.powerHaloTime) {
+      flame.userData.powerHaloTime.value += dt;
+    }
+
+    // Проверка подбора.
+    if (!this.isPlayerInsideRoomMarker(flame)) return;
+
+    flame.userData.active = false;
+    flame.userData.collected = true;
+    flame.visible = false;
+
+    audioManager?.playFlameCollect();
+
+    // Запускаем анимацию завершения задания в HUD.
+    const duration = this.hud.playCompletion("crystals", 0);
+
+    this.hud.fadeOutModule("crystals");
+
+    flame.userData.hudCompletionUntil = performance.now() + duration;
+
+    flame.userData.hudCompletionReleased = false;
+
+    this.startRoomFinale();
   }
 
   updateRoom1Tutorial(dt) {
@@ -2214,6 +3210,38 @@ export class GoogleRoomApp {
       const liftStartTime = latchDuration + 0.65;
       const liftEndTime = liftStartTime + transition.borderDuration;
 
+      // ==========================================
+      // ЗВУК ОТЩЁЛКИВАНИЯ БОРДЮРА
+      // ==========================================
+
+      if (previousTime <= 0 && time > 0) {
+        for (const border of this.levelBuilder.room1TutorialStage4Borders) {
+          const position = border.mesh.getWorldPosition(new THREE.Vector3());
+
+          position.y = this.levelBuilder.floorY;
+
+          audioManager?.playBorderSound("borderUnlock", position);
+        }
+      }
+
+      // ==========================================
+      // ЗВУК ОСНОВНОГО ПОДЪЁМА БОРДЮРА
+      // ==========================================
+
+      if (previousTime < liftStartTime && time >= liftStartTime) {
+        for (const border of this.levelBuilder.room1TutorialStage4Borders) {
+          const position = border.mesh.getWorldPosition(new THREE.Vector3());
+
+          position.y = this.levelBuilder.floorY;
+
+          audioManager?.playBorderSound(
+            "borderRise",
+            position,
+            transition.borderDuration,
+          );
+        }
+      }
+
       if (previousTime < liftEndTime) {
         const progress =
           latchProgress * THREE.MathUtils.smoothstep(time, 0, latchDuration) +
@@ -2250,14 +3278,49 @@ export class GoogleRoomApp {
         this.playerController.isLocked = false;
       }
 
-      if (transition.shelfTime === null) {
-        const touchedFloor = this.world.contacts.some(
-          ({ bi, bj }) =>
-            (bi === playerBody && bj.userData?.isRoom1Floor) ||
-            (bj === playerBody && bi.userData?.isRoom1Floor),
-        );
+      // ==========================================
+      // ОЖИДАНИЕ БЕЗОПАСНОГО СПУСКА С ПОЛОК
+      // ==========================================
 
-        if (touchedFloor) transition.shelfTime = 0;
+      if (transition.shelfTime === null) {
+        const shelves = this.levelBuilder.room1TutorialStage3Shelves || [];
+
+        let standingOnShelf = false;
+        let standingOnOtherSurface = false;
+
+        for (const contact of this.world.contacts) {
+          const { bi, bj, ni, enabled } = contact;
+
+          if (enabled === false) continue;
+
+          let supportBody = null;
+
+          // Проверяем только контакты,
+          // которые поддерживают шар снизу.
+
+          if (bi === playerBody && ni.y < -0.5) {
+            supportBody = bj;
+          } else if (bj === playerBody && ni.y > 0.5) {
+            supportBody = bi;
+          }
+
+          if (!supportBody) continue;
+
+          const isShelf = shelves.some((shelf) => shelf.body === supportBody);
+
+          if (isShelf) {
+            standingOnShelf = true;
+          } else {
+            standingOnOtherSurface = true;
+          }
+        }
+
+        // Игрок покинул все полки
+        // и уже находится на другой опоре.
+
+        if (!standingOnShelf && standingOnOtherSurface) {
+          transition.shelfTime = 0;
+        }
       }
 
       if (transition.shelfTime !== null) {
@@ -2288,7 +3351,39 @@ export class GoogleRoomApp {
     if (tutorial.state === "stage4_to_5") {
       const transition = tutorial.stage5Transition;
 
+      const previousTime = transition.time;
+
       transition.time += dt;
+
+      // Пауза после подбора пламени.
+
+      if (transition.time < 0) return;
+
+      // ==========================================
+      // НАЧАЛО ОПУСКАНИЯ БОРДЮРА
+      // ==========================================
+
+      if (previousTime <= 0 && transition.time > 0) {
+        for (const border of this.levelBuilder.room1TutorialStage4Borders) {
+          // Отключаем физическую опору.
+
+          if (border.body) {
+            border.body.collisionFilterMask = 0;
+          }
+
+          // Пространственный звук механизма.
+
+          const position = border.mesh.getWorldPosition(new THREE.Vector3());
+
+          position.y = this.levelBuilder.floorY;
+
+          audioManager?.playBorderSound(
+            "borderLower",
+            position,
+            transition.duration,
+          );
+        }
+      }
 
       const rawProgress = transition.time / transition.duration;
 
@@ -2330,6 +3425,18 @@ export class GoogleRoomApp {
       // ------------------------------------------
 
       if (progress >= 1) {
+        // ==========================================
+        // ФИКСАЦИЯ БОРДЮРА В ПАЗАХ ПОЛА
+        // ==========================================
+
+        for (const border of this.levelBuilder.room1TutorialStage4Borders) {
+          const position = border.mesh.getWorldPosition(new THREE.Vector3());
+
+          position.y = this.levelBuilder.floorY;
+
+          audioManager?.playBorderSound("borderLock", position);
+        }
+
         this.levelBuilder.createRoom1TutorialStage5Shelves();
 
         tutorial.state = "stage5_shelves_opening";
@@ -2371,7 +3478,9 @@ export class GoogleRoomApp {
         if (localTime >= 0 && !shelf.stage5SoundPlayed) {
           shelf.stage5SoundPlayed = true;
 
-          audioManager?.playShelfMove(0.42);
+          const position = shelf.mesh.getWorldPosition(new THREE.Vector3());
+
+          audioManager?.playShelfExtend(position, animation.shelfDuration);
         }
 
         const rawProgress = localTime / animation.shelfDuration;
@@ -2420,7 +3529,9 @@ export class GoogleRoomApp {
       if (!upperShelf.stage5SoundPlayed) {
         upperShelf.stage5SoundPlayed = true;
 
-        audioManager?.playShelfMove(0.42);
+        const position = upperShelf.mesh.getWorldPosition(new THREE.Vector3());
+
+        audioManager?.playShelfExtend(position, animation.shelfDuration);
       }
 
       const rawProgress = animation.time / animation.shelfDuration;
@@ -2433,8 +3544,16 @@ export class GoogleRoomApp {
         const upperMarker = upperShelf.marker;
 
         if (upperMarker && !upperMarker.userData.collected) {
+          const wasVisible = upperMarker.visible;
+
           upperMarker.visible = true;
           upperMarker.userData.active = true;
+
+          if (!wasVisible) {
+            audioManager.playFlameSpawn(
+              upperMarker.getWorldPosition(new THREE.Vector3()),
+            );
+          }
         }
 
         tutorial.state = "collecting";
@@ -2498,23 +3617,28 @@ export class GoogleRoomApp {
         // Теперь скрываем зелёный маркер.
         goal.visible = false;
 
+        // Звук подбора пламени.
+        audioManager.playFlameCollect();
+
+        // Фиксируем реальное завершение этапа.
+        this.completeRoom1Stage();
+
+        // Запускаем визуальную реакцию HUD.
+        this.finishRoom1HUDStage();
+
         if (tutorial.step === 3) {
           this.levelBuilder.createRoom1TutorialStage4Goal();
 
           const transition = tutorial.stage4Transition;
-          transition.time = 0;
+          transition.time = -0.5;
           transition.shelfTime = null;
           tutorial.state = "stage3_to_4";
-          audioManager?.playUI("biosClick");
           return;
         }
 
         // Теперь этап действительно завершён.
         tutorial.state = "transition";
         tutorial.transitionTimer = 0;
-
-        // Временный звук завершения.
-        audioManager?.playUI("biosClick");
 
         console.log(
           `[ROOM 1] Tutorial step ${tutorial.step} centered and completed.`,
@@ -2530,6 +3654,7 @@ export class GoogleRoomApp {
       const isPowerStage = tutorial.step === 1 || tutorial.step === 2;
       const powerDownDelay = 0.1;
       const powerDownDuration = 0.85;
+
       const transitionDuration = isPowerStage
         ? powerDownDelay + powerDownDuration
         : 0.55;
@@ -2559,11 +3684,23 @@ export class GoogleRoomApp {
 
           const oldPlatforms = this.levelBuilder.room1TutorialPlatforms || [];
 
+          // Пространственные звуки опускания платформ.
+
+          oldPlatforms.forEach((platform, index) => {
+            const position = platform.mesh.getWorldPosition(
+              new THREE.Vector3(),
+            );
+
+            position.y = this.levelBuilder.floorY;
+
+            audioManager.playPlatformMove(position, index * 0.05, "reverse");
+          });
+
           this.startRoom1PlatformAnimation({
             platforms: oldPlatforms,
 
             direction: "reverse",
-            duration: 0.75,
+            duration: 1.1,
 
             completionAction: "start_step_3",
           });
@@ -2582,18 +3719,8 @@ export class GoogleRoomApp {
 
           tutorial.state = "stage4_to_5";
 
-          tutorial.stage5Transition.time = 0;
+          tutorial.stage5Transition.time = -0.5;
           this.levelBuilder.setRoom1TutorialStage4GoalActive(false);
-
-          // При начале опускания убираем физическую опору.
-          // Визуально бордюры продолжат плавно уходить под пол.
-          const borders = this.levelBuilder.room1TutorialStage4Borders || [];
-
-          for (const border of borders) {
-            if (border.body) {
-              border.body.collisionFilterMask = 0;
-            }
-          }
 
           // Пробуждаем кубы после отключения столкновений.
           const cubes = this.levelBuilder.room1TutorialStage4Cubes || [];
@@ -2633,35 +3760,8 @@ export class GoogleRoomApp {
       return;
     }
 
-    // ==========================================
-    // ОБЩАЯ ПРОВЕРКА ПОПАДАНИЯ В МАРКЕР
-    // ==========================================
-
-    const isPlayerInsideMarker = (marker) => {
-      if (!marker) return false;
-      if (!marker.visible) return false;
-      if (!marker.userData.active) return false;
-
-      const dx = playerBody.position.x - marker.position.x;
-
-      const dz = playerBody.position.z - marker.position.z;
-
-      const radius = marker.userData.radius ?? 1.5;
-
-      const triggerY =
-        marker.userData.triggerY ??
-        marker.position.y + (CONFIG.PLAYER.RADIUS || 1.5);
-
-      const dy = playerBody.position.y - triggerY;
-
-      const insideHorizontal = dx * dx + dz * dz <= radius * radius;
-
-      // Не позволяем собирать маркер,
-      // находясь этажом ниже или выше него.
-      const insideVertical = Math.abs(dy) <= 0.9;
-
-      return insideHorizontal && insideVertical;
-    };
+    const isPlayerInsideMarker = (marker) =>
+      this.isPlayerInsideRoomMarker(marker);
 
     // ==========================================
     // СБОР СИНИХ МАРКЕРОВ
@@ -2802,6 +3902,7 @@ export class GoogleRoomApp {
       for (const elevator of elevators.values()) {
         elevator.openState = 0;
         elevator.targetOpenState = 0;
+        elevator.closeAnimation = null;
       }
     }
 
@@ -2831,7 +3932,7 @@ export class GoogleRoomApp {
     }
 
     // Немедленно применяем положение створок и коллайдеров.
-    this.levelBuilder.updateDoors?.(999);
+    this.levelBuilder.updateDoors?.(0);
   }
 
   resetCameraForLevel(levelId) {
@@ -3094,11 +4195,8 @@ export class GoogleRoomApp {
 
     // Головоломка комнаты 2 разблокирует её выходной лифт.
     this.levelBuilder.onRoom2PuzzleSolved = () => {
-      const unlocked = this.unlockExitElevator(2);
-
-      console.log("[ELEVATOR] Room 2 puzzle callback executed.", { unlocked });
+      console.log("[ROOM 2] Completion flame activated.");
     };
-
     this.levelBuilder.build();
 
     // 2. Мелкие шарики (инстансы оставляем как есть, это эффективно)
@@ -3129,7 +4227,7 @@ export class GoogleRoomApp {
     this.interactivePlatforms = [];
   }
 
-    createExitElevatorMarker(exitElevator, zone, markerZ = zone.z) {
+  createExitElevatorMarker(exitElevator, zone, markerZ = zone.z) {
     const exitMarker = this.levelBuilder.createRoom1TutorialMarker({
       x: zone.x,
       z: markerZ,
@@ -3140,6 +4238,132 @@ export class GoogleRoomApp {
     exitMarker.visible = false;
     exitMarker.userData.active = false;
     exitMarker.userData.levelId = this.currentLevelId;
+
+    // ==========================================
+    // УВЕЛИЧЕННЫЙ КРИСТАЛЛ ВЫХОДА
+    // ==========================================
+
+    const exitCrystalSizeMultiplier = 1.5;
+
+    const originalScale = exitMarker.scale.x;
+    const newScale = originalScale * exitCrystalSizeMultiplier;
+
+    exitMarker.scale.setScalar(newScale);
+
+    // Сохраняем расстояние нижней вершины от пола.
+
+    const heightCorrection = 0.535 * (newScale - originalScale);
+
+    exitMarker.position.y += heightCorrection;
+
+    exitMarker.userData.hover.baseY = exitMarker.position.y;
+
+    // ==========================================
+    // СТЕКЛЯННАЯ ОБОЛОЧКА КРИСТАЛЛА ВЫХОДА
+    // ==========================================
+
+    const crystal = exitMarker.children[0];
+
+    crystal.material.metalness = 0.0;
+    crystal.material.roughness = 0.12;
+    crystal.material.transparent = true;
+    crystal.material.opacity = 0.25;
+    crystal.material.depthWrite = false;
+
+    crystal.material.needsUpdate = true;
+
+    exitMarker.userData.faceOpacity = 0.25;
+
+    // ==========================================
+    // ОБЪЁМНЫЕ РЁБРА ВЫХОДНОГО КРИСТАЛЛА
+    // ==========================================
+
+    const exitEdges = exitMarker.children[1];
+
+    exitEdges.material.metalness = 0.25;
+    exitEdges.material.roughness = 0.32;
+    exitEdges.material.flatShading = true;
+
+    exitEdges.material.needsUpdate = true;
+
+    // Собственное свечение стеклянной оболочки.
+
+    crystal.material.emissive.setHex(0x98ffb8);
+    crystal.material.emissiveIntensity = 0.0;
+
+    // ==========================================
+    // ЭНЕРГЕТИЧЕСКОЕ ЯДРО И МЯГКИЙ ОРЕОЛ
+    // ==========================================
+
+    const createEnergyGlow = (width, height) => {
+      const glow = new THREE.Mesh(
+        new THREE.PlaneGeometry(width, height),
+        new THREE.MeshBasicMaterial({
+          map: lampGlowTex,
+          color: 0x98ffb8,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          depthTest: true,
+          toneMapped: false,
+        }),
+      );
+
+      glow.position.set(0, 0.13375, 0);
+
+      exitMarker.add(glow);
+
+      return glow;
+    };
+
+    // Маленький концентрированный источник.
+
+    exitMarker.userData.energyCore = createEnergyGlow(0.2, 0.2);
+
+    // Мягкое рассеивание вокруг источника.
+
+    exitMarker.userData.energyInnerGlow = createEnergyGlow(0.55, 0.55);
+
+    // Широкое свечение вокруг оболочки.
+
+    exitMarker.userData.energyAura = createEnergyGlow(1.15, 1.65);
+
+    // Вспомогательные данные для ориентации
+    // свечения относительно камеры.
+
+    exitMarker.userData.glowQuaternion = new THREE.Quaternion();
+
+    exitMarker.userData.glowParentQuaternion = new THREE.Quaternion();
+
+    // ==========================================
+    // МЯГКОЕ СВЕЧЕНИЕ НА ПОЛУ
+    // ==========================================
+
+    const floorGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.5, 3.5),
+      new THREE.MeshBasicMaterial({
+        map: lampGlowTex,
+        color: 0x98ffb8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: true,
+        toneMapped: false,
+      }),
+    );
+
+    floorGlow.rotation.x = -Math.PI / 2;
+
+    exitMarker.add(floorGlow);
+    exitMarker.userData.floorGlow = floorGlow;
+
+    // Дополнительные рёбра для случая,
+    // когда выходной кристалл перекрыт.
+
+    exitMarker.userData.occludedEdges =
+      this.levelBuilder.createOccludedCrystalEdges(exitMarker);
 
     const door = this.getExitDoorFrame(exitElevator);
     const style = this.levelBuilder.getElevatorStyle();
@@ -3156,13 +4380,15 @@ export class GoogleRoomApp {
       cabinDepth: style.cabinDepth + 0.7,
     };
 
-       const floorOffset = this.currentLevelId === 2 ? 0.088 : 0.04;
+   const floorOffset =
+  this.getCurrentLevelConfig().exitOutlineOffset ?? 0.04;
     const y = this.levelBuilder.floorY + floorOffset;
-    const point = (side, depth) => new THREE.Vector3(
-      door.x + side * door.normalZ + depth * door.normalX,
-      y,
-      door.z - side * door.normalX + depth * door.normalZ,
-    );
+    const point = (side, depth) =>
+      new THREE.Vector3(
+        door.x + side * door.normalZ + depth * door.normalX,
+        y,
+        door.z - side * door.normalX + depth * door.normalZ,
+      );
 
     const geometry = new THREE.BufferGeometry().setFromPoints([
       point(-passage.doorHalfWidth, 0),
@@ -3343,6 +4569,12 @@ export class GoogleRoomApp {
 
   resetScene(options = {}) {
     const { rebuildRoom = true, levelId = this.currentLevelId || 1 } = options;
+    // Сбрасываем HUD и любые незавершённые
+    // визуальные переходы предыдущей сессии.
+
+    this.hudCompletion = null;
+
+    this.hud?.clear();
 
     // Если до reset активной игровой сессии не было,
     // значит сектор сейчас запускается именно из главного меню.
@@ -3370,14 +4602,11 @@ export class GoogleRoomApp {
     //
     // Если начинаем с комнаты 1 — комната 2 тоже должна
     // снова быть непройденной.
-    if (levelId === 1) {
-      this.lockExitElevator(1);
-      this.lockExitElevator(2);
-    }
-
-    if (levelId === 2) {
-      this.lockExitElevator(2);
-    }
+  for (const id of Object.keys(this.levelConfigs).map(Number)) {
+  if (id >= levelId && this.levelConfigs[id].exitElevator) {
+    this.lockExitElevator(id);
+  }
+}
 
     if (this.levelBuilder && rebuildRoom) {
       this.levelBuilder.buildRoom(levelId);
@@ -3859,9 +5088,12 @@ export class GoogleRoomApp {
 
   tick(currentTime) {
     requestAnimationFrame(this.tick);
+    this.updateGameHUD();
+    this.updateExitElevatorDisplay();
     if (this.isPreparingGame) {
       return;
     }
+
     // Пока хаб-двери полностью закрыты и игрок в главном меню,
     // не считаем физику, инпут, лифты и триггеры.
     // Рендер оставляем, чтобы фон/сцена под меню отображались.
@@ -3958,11 +5190,8 @@ export class GoogleRoomApp {
           );
 
           this.cameraPivot.rotation.z = 0;
-        } else if (
-          this.currentLevelId === 1 &&
-          this.room1Tutorial.state === "showing_exit"
-        ) {
-          this.updateRoom1FinaleCamera(dt);
+        } else if (this.roomFinale) {
+          this.updateRoomFinaleCamera(dt);
         } else {
           // Обычная игровая камера и камера после прибытия в новый сектор.
           this.cameraController.update(dt, this.playerController.mesh.position);
@@ -4028,12 +5257,15 @@ export class GoogleRoomApp {
 
       const exitWaiting = this.updateExitPassage(dt);
       this.updateRoom1Tutorial(dt);
+      this.updateRoom2Completion(dt);
+      this.updateRoomExitCrystal();
 
       // === 1. ТРИГГЕР ВЫХОДНОГО ЛИФТА ===
       // Доступность берётся из общей конфигурации exitElevator.
       // Позже комната 2 сможет вызвать unlockExitElevator(2)
       // после решения головоломки.
-      const isElevatorUnlocked = this.isExitElevatorUnlocked();
+      const isElevatorUnlocked =
+        !this.roomFinale && this.isExitElevatorUnlocked();
 
       if (
         this.isGameActive &&
@@ -4045,15 +5277,14 @@ export class GoogleRoomApp {
       ) {
         const pPos = this.playerController.body.position;
 
-                const marker = this.exitElevatorMarker;
-        const exitZone =
-          this.currentLevelId === 1 && marker?.userData.collected
-            ? {
-                x: marker.position.x,
-                z: marker.position.z,
-                radius: marker.userData.radius,
-              }
-            : this.getCurrentExitActivationZone();
+        const marker = this.exitElevatorMarker;
+        const exitZone = marker?.userData.collected
+          ? {
+              x: marker.position.x,
+              z: marker.position.z,
+              radius: marker.userData.radius,
+            }
+          : this.getCurrentExitActivationZone();
 
         let isPlayerInLevelExit = false;
 
@@ -4091,7 +5322,7 @@ export class GoogleRoomApp {
 
               // Запоминаем конфигурацию именно в момент запуска кат-сцены.
               // После смены уровня getCurrentExitElevator() уже вернёт другой конфиг.
-                            const { x, z, normalX, normalZ } =
+              const { x, z, normalX, normalZ } =
                 this.getExitDoorFrame(exitElevator);
 
               this.activeExitElevator = {
@@ -4109,7 +5340,12 @@ export class GoogleRoomApp {
               };
 
               this.isElevatorSequenceActive = true;
-              this.elevatorPhase = "elevator_approaching";
+
+              this.elevatorPhase = "elevator_chime_wait";
+
+              this.elevatorChimeTime = 0;
+              this.elevatorChimePlayed = false;
+              this.elevatorDoorSoundPlayed = false;
 
               this.elevatorHoldPos = null;
               this.elevatorCameraInitialized = false;
@@ -4119,9 +5355,6 @@ export class GoogleRoomApp {
               // Если он вошёл в триггер в прыжке, физика спокойно завершит падение.
               this.playerController.isLocked = true;
               this.lockGameplayCamera();
-
-              // Двери начинают открываться одновременно с блокировкой управления.
-              this.levelBuilder.openElevator(exitElevator.doorId);
             }
           }
         } else {
@@ -4150,7 +5383,7 @@ export class GoogleRoomApp {
 
         const exitElevator = this.activeExitElevator;
 
-                if (
+        if (
           exitElevator &&
           exitWaiting &&
           this.elevatorPhase !== "level_direct_transition"
@@ -4173,6 +5406,79 @@ export class GoogleRoomApp {
           const body = playerRef.body;
           const radius = CONFIG.PLAYER.RADIUS || 1.5;
 
+          // === ФАЗА 0: ОЖИДАНИЕ ЛИФТОВОГО ЗВОНКА ===
+
+          if (this.elevatorPhase === "elevator_chime_wait") {
+            // Шар неподвижен.
+            // Вертикальную физику не трогаем.
+
+            body.velocity.x = 0;
+            body.velocity.z = 0;
+
+            body.angularVelocity.set(0, 0, 0);
+
+            this.elevatorChimeTime += dt;
+
+            // Через полсекунды запускаем звонок.
+
+            if (this.elevatorChimeTime >= 0.5 && !this.elevatorChimePlayed) {
+              this.elevatorChimePlayed = true;
+
+              const elevator = this.levelBuilder.getRoomElevator(
+                exitElevator.doorId,
+              );
+
+              const soundPosition = elevator?.soundPosition || body.position;
+
+              audioManager?.playExitCrystalCollect(soundPosition);
+            }
+
+            // Звук разблокировки и открытия дверей.
+
+            if (
+              this.elevatorChimeTime >= 1.95 &&
+              !this.elevatorDoorSoundPlayed
+            ) {
+              this.elevatorDoorSoundPlayed = true;
+
+              const elevator = this.levelBuilder.getRoomElevator(
+                exitElevator.doorId,
+              );
+
+              const soundPosition = elevator?.soundPosition || body.position;
+
+              audioManager?.playElevatorDoorOpen(soundPosition);
+            }
+
+            // Через секунду после подбора открываем двери.
+
+            if (this.elevatorChimeTime >= 2.1) {
+              this.levelBuilder.openElevator(exitElevator.doorId);
+
+              this.elevatorPhase = "elevator_wait_doors";
+            }
+          }
+
+          // === ФАЗА 0.1: ОЖИДАНИЕ ОТКРЫТИЯ ДВЕРЕЙ ===
+
+          if (this.elevatorPhase === "elevator_wait_doors") {
+            body.velocity.x = 0;
+            body.velocity.z = 0;
+
+            body.angularVelocity.set(0, 0, 0);
+
+            const doorOpenState = this.levelBuilder.getElevatorOpenState(
+              exitElevator.doorId,
+            );
+
+            // Ждём практически полного открытия дверей.
+
+            if (doorOpenState >= 0.92 && playerRef.isGrounded === true) {
+              this.elevatorSettlingTime = 0;
+
+              this.elevatorPhase = "elevator_entering";
+            }
+          }
           // === ФАЗА 1: ПОДХОД К ЛИФТУ ===
           if (this.elevatorPhase === "elevator_approaching") {
             // Пока шар находится в воздухе, горизонтальную и вертикальную
@@ -4293,6 +5599,16 @@ export class GoogleRoomApp {
 
               this.elevatorPhase = "elevator_doors_closing";
 
+              // Звук закрытия выходного лифта.
+
+              const elevator = this.levelBuilder.getRoomElevator(
+                exitElevator.doorId,
+              );
+
+              const soundPosition = elevator?.soundPosition || body.position;
+
+              audioManager?.playElevatorDoorClose(soundPosition);
+
               this.levelBuilder.closeElevator(exitElevator.doorId);
             }
           }
@@ -4318,7 +5634,9 @@ export class GoogleRoomApp {
               exitElevator.doorId,
             );
 
-            if (doorOpenState <= 0.12) {
+           const closedThreshold = 0;
+
+            if (doorOpenState <= closedThreshold) {
               this.elevatorPhase = "elevator_transition";
             }
           }
@@ -4451,6 +5769,24 @@ export class GoogleRoomApp {
       this.camera.position.copy(camWorldPos);
     }
     // ========================================================
+
+    // ==========================================
+    // ОБНОВЛЕНИЕ ПРОСТРАНСТВЕННОГО ЗВУКА
+    // ==========================================
+
+    if (this.playerController?.body) {
+      this.camera.getWorldQuaternion(this._audioQuaternion);
+
+      this._audioForward.set(0, 0, -1).applyQuaternion(this._audioQuaternion);
+
+      this._audioUp.set(0, 1, 0).applyQuaternion(this._audioQuaternion);
+
+      audioManager.updateSpatialListener(
+        this.playerController.body.position,
+        this._audioForward,
+        this._audioUp,
+      );
+    }
 
     if (!this.isPreparingGame) {
       const measuringRoom = this.roomFirstRenderPending;

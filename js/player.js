@@ -107,7 +107,6 @@ if (key !== "space" && this.keys.hasOwnProperty(key)) {
 
 
 if (e.code === "Space") {
-  console.log("Пойман Space! Повторение:", e.repeat);
   e.preventDefault();
   if (e.repeat) return;
 

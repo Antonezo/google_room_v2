@@ -21,10 +21,26 @@ this.uiBuffers = {
   lamps: null,
 biosClick: null,
 openDoor: null,
+elevatorDoorOpen: null,
+elevatorDoorClose: null,
 boxSlide: null,
 shelfMove: null,
 cubeImpact: null,
 stage4Confirm: null,
+elevatorEnergy: null,
+crystalCollect: null,
+flameCollect: null,
+flameSpawn: null,
+exitCrystalSpawn: null,
+exitCrystalCollect: null,
+platformRise: null,
+platformLower: null,
+shelfExtend: null,
+shelfRetract: null,
+borderUnlock: null,
+borderRise: null,
+borderLower: null,
+borderLock: null,
 };
 
 this.currentOpenDoorSound = null;
@@ -33,14 +49,16 @@ this.boxSlideGain = null;
 this.boxSlideStopTimer = null;
 this.initPromise = null;
 this.soundTags = [
-      "rubber",
-      "plastic",
-      "metal",
-      "marble",
-      "wood",
-      "ceramic",
-      "red_cube",
-    ];
+  "rubber",
+  "plastic",
+  "metal",
+  "marble",
+  "wood",
+  "ceramic",
+  "red_cube",
+  "metal_floor",
+  "rubber_platform",
+];
     this.materialPools = {};
     for (const tag of this.soundTags) {
       this.materialPools[tag] = { impacts: [], slide: null, lastIndex: -1 };
@@ -146,7 +164,9 @@ setSpatialContext(world, listenerBody, raycastResult = null) {
     this.noiseBuffer = this.ctx.createBuffer(1, bs, this.ctx.sampleRate);
     const d = this.noiseBuffer.getChannelData(0);
     for (let i = 0; i < bs; i++) d[i] = Math.random() * 2 - 1;
+    // Подготавливаем акустику лаборатории.
 
+    this.ensureLaboratoryReverb();
     this.initPromise = this.loadUISounds();
   }
 
@@ -549,6 +569,120 @@ ensureRoomEcho() {
     feedback.connect(delay);
   }
 
+    // ==========================================
+  // АКУСТИЧЕСКАЯ РЕВЕРБЕРАЦИЯ ЛАБОРАТОРИИ
+  // ==========================================
+
+  ensureLaboratoryReverb() {
+
+    if (this.laboratoryReverb || !this.ctx) return;
+
+    // Продолжительность акустического хвоста.
+
+    const duration = 1.6;
+
+    // Задержка первых отражений.
+
+    const preDelay = 0.025;
+
+    const sampleRate = this.ctx.sampleRate;
+
+    const length = Math.floor(
+      sampleRate * duration
+    );
+
+    const delaySamples = Math.floor(
+      sampleRate * preDelay
+    );
+
+    const impulse = this.ctx.createBuffer(
+      2,
+      length,
+      sampleRate
+    );
+
+    // Создаём стереофонический импульсный отклик.
+
+    for (let channel = 0; channel < 2; channel++) {
+
+      const data = impulse.getChannelData(channel);
+
+      let filteredNoise = 0;
+
+      for (let i = delaySamples; i < length; i++) {
+
+        const progress =
+          (i - delaySamples) /
+          (length - delaySamples);
+
+        const noise = Math.random() * 2 - 1;
+
+        // Смягчаем высокочастотные отражения.
+
+        filteredNoise +=
+          (noise - filteredNoise) * 0.35;
+
+        // Плавное затухание отражений.
+
+        const decay = Math.pow(
+          1 - progress,
+          3.0
+        );
+
+        // Плавное формирование акустического хвоста.
+
+        const attack = Math.min(
+          1,
+          (i - delaySamples) /
+          (sampleRate * 0.025)
+        );
+
+        data[i] =
+          filteredNoise * decay * attack;
+      }
+    }
+
+    const convolver = this.ctx.createConvolver();
+
+    convolver.normalize = true;
+    convolver.buffer = impulse;
+
+    convolver.connect(this.sfxGainNode);
+
+    this.laboratoryReverb = convolver;
+  }
+
+  // ==========================================
+// ДЛИННОЕ ЭХО ЭНЕРГЕТИЧЕСКИХ ЭФФЕКТОВ
+// ==========================================
+
+ensureEnergyEcho() {
+
+  if (this.energyEchoInput || !this.ctx) return;
+
+  this.energyEchoInput = this.ctx.createGain();
+  this.energyEchoInput.gain.value = 0.40;
+
+  const delay = this.ctx.createDelay(2.0);
+  delay.delayTime.value = 0.18;
+
+  const damping = this.ctx.createBiquadFilter();
+  damping.type = "lowpass";
+  damping.frequency.value = 3200;
+
+  const feedback = this.ctx.createGain();
+  feedback.gain.value = 0.52;
+
+  this.energyEchoInput.connect(delay);
+
+  delay.connect(damping);
+
+  damping.connect(this.sfxGainNode);
+
+  damping.connect(feedback);
+  feedback.connect(delay);
+}
+
   async playCubeImpact(
     impactSpeed = 1,
     {
@@ -568,7 +702,7 @@ ensureRoomEcho() {
     const primaryTag = soundTag || objectMaterial;
 
     const objBuffer = this.pickImpactBuffer(primaryTag, objectMaterial);
-    const surfBuffer = this.pickImpactBuffer(surfaceMaterial);
+const surfBuffer = this.pickImpactBuffer(surfaceMaterial);
     if (!objBuffer && !surfBuffer) return;
 
     const spatial = this.getSpatialParams(sourceBody);
@@ -588,15 +722,23 @@ ensureRoomEcho() {
       maxFilterFreq = 2200;
       surfaceGainScale = 0.88;
       surfacePitchScale = 0.96;
-    } else if (surfaceMaterial === "plastic") {
+} else if (surfaceMaterial === "plastic") {
       maxFilterFreq = 3400;
       surfaceGainScale = 0.92;
       surfacePitchScale = 1.05;
-    } else if (surfaceMaterial === "metal") {
-      maxFilterFreq = 6500;
-      surfaceGainScale = 1.05;
-      surfacePitchScale = 1.24;
-    }
+  } else if (surfaceMaterial === "metal") {
+  maxFilterFreq = 6500;
+  surfaceGainScale = 1.05;
+  surfacePitchScale = 1.24;
+} else if (surfaceMaterial === "metal_floor") {
+  maxFilterFreq = 4500;
+  surfaceGainScale = 1.0;
+  surfacePitchScale = 1.0;
+} else if (surfaceMaterial === "rubber_platform") {
+  maxFilterFreq = 3500;
+  surfaceGainScale = 1.0;
+  surfacePitchScale = 1.0;
+}
 
     if (spatial.occluded) {
       maxFilterFreq = Math.min(maxFilterFreq, 380);
@@ -621,26 +763,36 @@ ensureRoomEcho() {
         ? 0.50
         : 1.0;
 
-    const baseVolume =
-      Math.max(0.08, Math.min(0.95, Math.pow(normalized, 1.35) * 0.95)) *
-      surfaceGainScale *
-      spatial.gainScale *
-      impactVolumeMultiplier;
+// Отдельная регулировка громкости ударов шара.
+
+const ballImpactVolume =
+  objectMaterial === "marble"
+    ? (surfaceMaterial === "metal_floor" ? 0.30 : 0.65)
+    : 1.0;
+
+const baseVolume =
+  Math.max(0.08, Math.min(0.95, Math.pow(normalized, 1.35) * 0.95)) *
+  surfaceGainScale *
+  spatial.gainScale *
+  impactVolumeMultiplier *
+  ballImpactVolume;
 
 
     const playLayer = (buffer, gainRatio, layerPitch = 1.0) => {
       if (!buffer) return;
       const source = this.ctx.createBufferSource();
       source.buffer = buffer;
-      source.playbackRate.setValueAtTime(
-        randomPitch *
-          weightShift *
-          pitchMultiplier *
-          surfacePitchScale *
-          layerPitch *
-          slowMoFactor,
-        t,
-      );
+source.playbackRate.setValueAtTime(
+  surfaceMaterial === "rubber_platform"
+    ? slowMoFactor
+    : randomPitch *
+      weightShift *
+      pitchMultiplier *
+      surfacePitchScale *
+      layerPitch *
+      slowMoFactor,
+  t,
+);
 
       const filter = this.ctx.createBiquadFilter();
       filter.type = "lowpass";
@@ -649,10 +801,12 @@ ensureRoomEcho() {
         : surfaceMaterial === "rubber"
           ? 320
           : 650;
-      filter.frequency.setValueAtTime(
-        baseFreq + Math.pow(normalized, 1.2) * (maxFilterFreq - baseFreq),
-        t,
-      );
+   filter.frequency.setValueAtTime(
+  surfaceMaterial === "rubber_platform" && !spatial.occluded
+    ? 20000
+    : baseFreq + Math.pow(normalized, 1.2) * (maxFilterFreq - baseFreq),
+  t,
+);
 
       const gain = this.ctx.createGain();
       gain.gain.setValueAtTime(baseVolume * gainRatio, t);
@@ -661,9 +815,12 @@ ensureRoomEcho() {
       filter.connect(gain);
       gain.connect(this.sfxGainNode || this.ctx.destination);
       this.ensureRoomEcho();
-      if (this.roomEchoInput) {
-        gain.connect(this.roomEchoInput);
-      }
+     if (
+  this.roomEchoInput &&
+  surfaceMaterial !== "rubber_platform"
+) {
+  gain.connect(this.roomEchoInput);
+}
 
       source.start(0);
       source.onended = () => {
@@ -675,13 +832,55 @@ ensureRoomEcho() {
       };
     };
 
-    // Слой 1: основной звук падающего объекта
-    playLayer(objBuffer, 1.0, 1.0);
+// Индивидуальная акустика пары мрамор — резина.
 
-    // Слой 2: отклик поверхности (если это не та же самая заглушка)
-    if (surfBuffer && surfBuffer !== objBuffer) {
-      playLayer(surfBuffer, 0.65, 0.94);
-    }
+const isMarbleOnRubber =
+  objectMaterial === "marble" &&
+  surfaceMaterial === "rubber";
+
+const isMarbleOnRubberPlatform =
+  objectMaterial === "marble" &&
+  surfaceMaterial === "rubber_platform";
+
+// Слой 1: звук самого объекта.
+
+playLayer(
+  objBuffer,
+  isMarbleOnRubber || isMarbleOnRubberPlatform
+    ? 0.0
+    : objectMaterial === "marble" &&
+      surfaceMaterial === "ceramic_shelf"
+      ? 0.10
+      : 1.0,
+  1.0
+);
+
+// Слой 2: звук поверхности.
+
+if (surfBuffer && (
+  surfBuffer !== objBuffer ||
+  isMarbleOnRubber ||
+  isMarbleOnRubberPlatform
+)) {
+
+  playLayer(
+    surfBuffer,
+   isMarbleOnRubber
+  ? 2.8
+  : isMarbleOnRubberPlatform
+    ? 1.5
+    : surfaceMaterial === "ceramic_shelf"
+      ? 1.30
+      : 0.65,
+
+    isMarbleOnRubber
+      ? 0.80
+      : isMarbleOnRubberPlatform
+        ? 1.0
+        : 0.94
+  );
+
+}
   }
 
   async loadUISounds() {
@@ -715,7 +914,23 @@ const [
   boxSlide,
    shelfMove,
   cubeImpact,
-  stage4Confirm,
+ stage4Confirm,
+elevatorEnergy,
+crystalCollect,
+flameCollect,
+flameSpawn,
+exitCrystalSpawn,
+exitCrystalCollect,
+platformRise,
+platformLower,
+shelfExtend,
+shelfRetract,
+borderUnlock,
+borderRise,
+borderLower,
+borderLock,
+elevatorDoorOpen,
+elevatorDoorClose,
 ] = await Promise.all([
   load("audio/mouse_menu.mp3"),
   load("audio/start.mp3"),
@@ -731,6 +946,22 @@ const [
   load("audio/shelf-move.mp3"),
   load("audio/cube-impact.mp3"),
     load("audio/stage4-confirm.mp3"),
+    load("audio/elevator-energy.mp3"),
+    load("audio/crystal-collect.mp3"),
+    load("audio/flame-collect.mp3"),
+    load("audio/flame-spawn.mp3"),
+    load("audio/exit-crystal-spawn.mp3"),
+    load("audio/exit-crystal-collect.mp3"),
+    load("audio/platform-rise.mp3"),
+    load("audio/platform-lower.mp3"),
+    load("audio/shelf-extend.mp3"),
+    load("audio/shelf-retract.mp3"),
+    load("audio/border-unlock.mp3"),
+load("audio/border-rise.mp3"),
+load("audio/border-lower.mp3"),
+load("audio/border-lock.mp3"),
+load("audio/elevator-door-open.mp3"),
+load("audio/elevator-door-close.mp3"),
 ]);
 
     this.uiBuffers.mouse_menu = m;
@@ -747,6 +978,22 @@ const [
 this.uiBuffers.shelfMove = shelfMove;
 this.uiBuffers.cubeImpact = cubeImpact;
 this.uiBuffers.stage4Confirm = stage4Confirm;
+this.uiBuffers.elevatorEnergy = elevatorEnergy;
+this.uiBuffers.crystalCollect = crystalCollect;
+this.uiBuffers.flameCollect = flameCollect;
+this.uiBuffers.flameSpawn = flameSpawn;
+this.uiBuffers.exitCrystalSpawn = exitCrystalSpawn;
+this.uiBuffers.exitCrystalCollect = exitCrystalCollect;
+this.uiBuffers.platformRise = platformRise;
+this.uiBuffers.platformLower = platformLower;
+this.uiBuffers.shelfExtend = shelfExtend;
+this.uiBuffers.shelfRetract = shelfRetract;
+this.uiBuffers.borderUnlock = borderUnlock;
+this.uiBuffers.borderRise = borderRise;
+this.uiBuffers.borderLower = borderLower;
+this.uiBuffers.borderLock = borderLock;
+this.uiBuffers.elevatorDoorOpen = elevatorDoorOpen;
+this.uiBuffers.elevatorDoorClose = elevatorDoorClose;
 
     console.log("📂 Все буферы UI обновлены", this.uiBuffers);
 
@@ -770,11 +1017,952 @@ this.uiBuffers.stage4Confirm = stage4Confirm;
           loadOptional(`audio/${mat}-impact-3.mp3`),
           loadOptional(`audio/${mat}-slide.mp3`),
         ]);
-        this.materialPools[mat].impacts = [imp1, imp2, imp3].filter(Boolean);
+if (mat === "ceramic") {
+  // Обычная керамика — стены и плитка.
+  this.materialPools.ceramic.impacts =
+    [imp2, imp3].filter(Boolean);
+
+  // Индивидуальный звук выдвижных полок.
+  this.materialPools.ceramic_shelf = {
+    impacts: [imp1].filter(Boolean),
+    slide: null,
+    lastIndex: -1,
+  };
+} else {
+  this.materialPools[mat].impacts =
+    [imp1, imp2, imp3].filter(Boolean);
+}
         this.materialPools[mat].slide = slide;
       }),
     );
   }
+
+  // ==========================================
+// ПОЛОЖЕНИЕ И ОРИЕНТАЦИЯ СЛУШАТЕЛЯ
+// ==========================================
+
+updateSpatialListener(position, forward, up) {
+
+  if (!this.ctx || this.ctx.state !== "running") {
+    return;
+  }
+
+  const listener = this.ctx.listener;
+  const t = this.ctx.currentTime;
+
+  listener.positionX.setValueAtTime(position.x, t);
+  listener.positionY.setValueAtTime(position.y, t);
+  listener.positionZ.setValueAtTime(position.z, t);
+
+  listener.forwardX.setValueAtTime(forward.x, t);
+  listener.forwardY.setValueAtTime(forward.y, t);
+  listener.forwardZ.setValueAtTime(forward.z, t);
+
+  listener.upX.setValueAtTime(up.x, t);
+  listener.upY.setValueAtTime(up.y, t);
+  listener.upZ.setValueAtTime(up.z, t);
+}
+
+  // ==========================================
+// ПРОСТРАНСТВЕННЫЕ ЗВУКИ ИГРОВЫХ МЕХАНИЗМОВ
+// ==========================================
+
+
+
+// ==========================================
+// ЗВУК ПОДЪЁМА ПЛАТФОРМЫ
+// ==========================================
+
+playPlatformMove(position, delay = 0, direction = "forward") {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0 ||
+    !position
+  ) {
+    return;
+  }
+
+  const isLowering = direction === "reverse";
+
+const buffer = isLowering
+  ? this.uiBuffers.platformLower
+  : this.uiBuffers.platformRise;
+
+  if (!buffer) return;
+
+  // ==========================================
+  // НАСТРОЙКИ ЗВУКА
+  // ==========================================
+
+const volume = isLowering ? 1.5 : 0.40;
+const basePitch = isLowering ? 1.2 : 1.3;
+  const pitchVariation = 0.06;
+  const echoAmount = 0.45;
+
+  const randomPitch =
+    1 + (Math.random() * 2 - 1) * pitchVariation;
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+  const panner = this.ctx.createPanner();
+
+  source.buffer = buffer;
+
+  source.playbackRate.value =
+    basePitch * randomPitch;
+
+  gain.gain.value = volume;
+
+  // ПРОСТРАНСТВЕННЫЙ ЗВУК
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+  panner.refDistance = 10.0;
+  panner.maxDistance = 45.0;
+  panner.rolloffFactor = 0.35;
+
+  panner.positionX.value = position.x;
+  panner.positionY.value = position.y;
+  panner.positionZ.value = position.z;
+
+  source.connect(gain);
+  gain.connect(panner);
+  panner.connect(this.sfxGainNode);
+
+  // КОМНАТНОЕ ЭХО
+
+  this.ensureRoomEcho();
+
+  const echoSend = this.ctx.createGain();
+  echoSend.gain.value = echoAmount;
+
+  if (this.roomEchoInput) {
+    panner.connect(echoSend);
+    echoSend.connect(this.roomEchoInput);
+  }
+
+  // ОСВОБОЖДЕНИЕ АУДИОУЗЛОВ
+
+  source.onended = () => {
+
+    source.disconnect();
+    gain.disconnect();
+    panner.disconnect();
+    echoSend.disconnect();
+
+  };
+
+  // КАСКАДНЫЙ ЗАПУСК
+
+  source.start(this.ctx.currentTime + delay);
+}
+
+// ==========================================
+// ЗВУК ВЫДВИЖЕНИЯ ПОЛКИ
+// ==========================================
+
+playShelfExtend(position, duration = 0.8, direction = "forward") {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0 ||
+    !position
+  ) {
+    return;
+  }
+
+ const isRetracting = direction === "reverse";
+
+const buffer = isRetracting
+  ? this.uiBuffers.shelfRetract
+  : this.uiBuffers.shelfExtend;
+
+  if (!buffer) return;
+
+  // ==========================================
+  // НАСТРОЙКИ ЗВУКА
+  // ==========================================
+
+ const volume = isRetracting ? 0.55 : 0.65;
+  const echoAmount = 0.45;
+
+  const playbackRate =
+    buffer.duration / duration;
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+  const panner = this.ctx.createPanner();
+
+  source.buffer = buffer;
+  source.playbackRate.value = playbackRate;
+
+  gain.gain.value = volume;
+
+  // ПРОСТРАНСТВЕННОЕ ЗВУЧАНИЕ
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+  panner.refDistance = 10.0;
+  panner.maxDistance = 45.0;
+  panner.rolloffFactor = 0.35;
+
+  panner.positionX.value = position.x;
+  panner.positionY.value = position.y;
+  panner.positionZ.value = position.z;
+
+  source.connect(gain);
+  gain.connect(panner);
+  panner.connect(this.sfxGainNode);
+
+  // КОМНАТНОЕ ЭХО
+
+  this.ensureRoomEcho();
+
+  const echoSend = this.ctx.createGain();
+  echoSend.gain.value = echoAmount;
+
+  if (this.roomEchoInput) {
+    panner.connect(echoSend);
+    echoSend.connect(this.roomEchoInput);
+  }
+
+  // ОСВОБОЖДЕНИЕ АУДИОУЗЛОВ
+
+  source.onended = () => {
+
+    source.disconnect();
+    gain.disconnect();
+    panner.disconnect();
+    echoSend.disconnect();
+
+  };
+
+  source.start();
+}
+
+// ==========================================
+// ПРОСТРАНСТВЕННЫЕ ЗВУКИ БОРДЮРА
+// ==========================================
+
+playBorderSound(type, position, duration = null) {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0 ||
+    !position
+  ) {
+    return;
+  }
+
+  const buffer = this.uiBuffers[type];
+
+  if (!buffer) return;
+
+  // ==========================================
+  // НАСТРОЙКИ ЗВУКОВ
+  // ==========================================
+
+const volumes = {
+  borderUnlock: 0.15,
+  borderRise: 0.30,
+  borderLower: 0.30,
+  borderLock: 0.12,
+};
+
+  const volume = volumes[type] ?? 0.25;
+  const echoAmount = 0.50;
+
+  const playbackRate =
+    duration !== null && duration > 0
+      ? buffer.duration / duration
+      : 1.0;
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+  const panner = this.ctx.createPanner();
+
+  source.buffer = buffer;
+  source.playbackRate.value = playbackRate;
+
+  gain.gain.value = volume;
+
+  // ПРОСТРАНСТВЕННОЕ ЗВУЧАНИЕ
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+  panner.refDistance = 10.0;
+  panner.maxDistance = 45.0;
+  panner.rolloffFactor = 0.35;
+
+  panner.positionX.value = position.x;
+  panner.positionY.value = position.y;
+  panner.positionZ.value = position.z;
+
+  source.connect(gain);
+  gain.connect(panner);
+  panner.connect(this.sfxGainNode);
+
+  // КОМНАТНОЕ ЭХО
+
+  this.ensureRoomEcho();
+
+  const echoSend = this.ctx.createGain();
+  echoSend.gain.value = echoAmount;
+
+  if (this.roomEchoInput) {
+    panner.connect(echoSend);
+    echoSend.connect(this.roomEchoInput);
+  }
+
+  // ОСВОБОЖДЕНИЕ АУДИОУЗЛОВ
+
+  source.onended = () => {
+
+    source.disconnect();
+    gain.disconnect();
+    panner.disconnect();
+    echoSend.disconnect();
+
+  };
+
+  source.start();
+}
+
+// ==========================================
+// ДВИЖЕНИЕ ЭНЕРГИИ ПО ПРОВОДНИКАМ
+// ==========================================
+
+playEnergyTravel(from, to, duration = 0.85) {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0 ||
+    !from ||
+    !to
+  ) {
+    return;
+  }
+
+  const buffer = this.uiBuffers.elevatorEnergy;
+
+  if (!buffer) {
+  console.warn("[ENERGY] Аудиобуфер не загружен!");
+  return;
+}
+
+  // НАСТРОЙКИ ЗВУКА
+
+const volume = 1.75;
+const playbackRate = 1.0;
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+  const panner = this.ctx.createPanner();
+
+  const t = this.ctx.currentTime;
+
+  const soundDuration = Math.min(
+    duration,
+    buffer.duration / playbackRate
+  );
+
+  source.buffer = buffer;
+  source.playbackRate.value = playbackRate;
+
+  // Плавное начало и затухание.
+
+  gain.gain.setValueAtTime(0, t);
+
+  gain.gain.linearRampToValueAtTime(
+    volume,
+    t + soundDuration * 0.12
+  );
+
+  gain.gain.setValueAtTime(
+    volume,
+    t + soundDuration * 0.7
+  );
+
+  gain.gain.linearRampToValueAtTime(
+    0,
+    t + soundDuration
+  );
+
+  // Пространственное звучание.
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+ panner.refDistance = 10.0;
+panner.maxDistance = 45.0;
+panner.rolloffFactor = 0.35;
+
+  // Начальная позиция источника.
+
+  panner.positionX.setValueAtTime(from.x, t);
+  panner.positionY.setValueAtTime(from.y, t);
+  panner.positionZ.setValueAtTime(from.z, t);
+
+  // Перемещение источника вместе с энергией.
+
+  panner.positionX.linearRampToValueAtTime(
+    to.x,
+    t + duration
+  );
+
+  panner.positionY.linearRampToValueAtTime(
+    to.y,
+    t + duration
+  );
+
+  panner.positionZ.linearRampToValueAtTime(
+    to.z,
+    t + duration
+  );
+
+  source.connect(gain);
+  gain.connect(panner);
+  panner.connect(this.sfxGainNode);
+
+  source.onended = () => {
+
+    source.disconnect();
+    gain.disconnect();
+    panner.disconnect();
+
+  };
+
+  source.start(t);
+  source.stop(t + soundDuration);
+}
+
+playElevatorDoorClose(position) {
+
+  this.playSpatialSound(
+    "elevatorDoorClose",
+    position,
+    {
+      volume: 1.0,
+      playbackRate: 1.0,
+      refDistance: 12.0,
+      maxDistance: 45.0,
+      rolloffFactor: 0.5,
+      energyEcho: 0,
+      roomReverb: 0.15
+    }
+  );
+
+}
+
+  // ==========================================
+  // ЗВУК ПОДБОРА ВЫХОДНОГО КРИСТАЛЛА
+  // ==========================================
+
+  playElevatorDoorOpen(position) {
+
+  this.playSpatialSound(
+    "elevatorDoorOpen",
+    position,
+    {
+      volume: 1.0,
+      playbackRate: 1.0,
+      refDistance: 12.0,
+      maxDistance: 45.0,
+      rolloffFactor: 0.5,
+      energyEcho: 0,
+      roomReverb: 0.15
+    }
+  );
+
+}
+
+ playExitCrystalCollect(position) {
+
+  if (!this.ctx || this.ctx.state !== "running") return;
+
+  const now = this.ctx.currentTime;
+
+  // ==========================================
+  // НАСТРОЙКИ ЛИФТОВОГО ЗВОНКА
+  // ==========================================
+
+  const volume = 1.65;
+  const noteDelay = 0.60;
+  const attack = 0.04;
+
+  // ==========================================
+  // ПРОСТРАНСТВЕННОЕ ЗВУЧАНИЕ
+  // ==========================================
+
+  const panner = this.ctx.createPanner();
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+  panner.refDistance = 12.0;
+  panner.maxDistance = 45.0;
+  panner.rolloffFactor = 0.5;
+
+  panner.positionX.value = position.x;
+  panner.positionY.value = position.y;
+  panner.positionZ.value = position.z;
+
+  panner.connect(this.sfxGainNode);
+
+  // Акустические отражения лифтового звонка.
+
+this.ensureLaboratoryReverb();
+
+const reverbSend = this.ctx.createGain();
+
+reverbSend.gain.value = 0.45;
+
+if (this.laboratoryReverb) {
+
+  panner.connect(reverbSend);
+
+  reverbSend.connect(
+    this.laboratoryReverb
+  );
+
+}
+
+  // ==========================================
+  // ГЕНЕРАЦИЯ НОТЫ
+  // ==========================================
+
+  let activeNotes = 2;
+
+  const playTone = (freq, startTime, duration) => {
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc.type = "sine";
+
+    osc.frequency.setValueAtTime(
+      freq,
+      startTime
+    );
+
+    gain.gain.setValueAtTime(
+      0.0001,
+      startTime
+    );
+
+    gain.gain.linearRampToValueAtTime(
+      volume,
+      startTime + attack
+    );
+
+    gain.gain.exponentialRampToValueAtTime(
+      0.0001,
+      startTime + duration
+    );
+
+    osc.connect(gain);
+    gain.connect(panner);
+
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.02);
+
+    osc.onended = () => {
+
+      osc.disconnect();
+      gain.disconnect();
+
+      activeNotes--;
+
+      if (activeNotes === 0) {
+
+  panner.disconnect();
+  reverbSend.disconnect();
+
+}
+
+    };
+
+  };
+
+  // Первая нота — Ля.
+  playTone(880, now, 1.05);
+
+  // Вторая нота — Фа.
+  playTone(698.46, now + noteDelay, 1.30);
+
+}
+
+  // ==========================================
+  // ЗВУК ПОЯВЛЕНИЯ ВЫХОДНОГО КРИСТАЛЛА
+  // ==========================================
+
+ playExitCrystalSpawn(position) {
+
+  this.playSpatialSound(
+    "exitCrystalSpawn",
+    position,
+    {
+      volume: 0.8,
+      playbackRate: 1.0,
+      refDistance: 4.0,
+      maxDistance: 45.0,
+      rolloffFactor: 1.0,
+      energyEcho: 0
+    }
+  );
+
+}
+
+// ==========================================
+// ЗВУК ПОЯВЛЕНИЯ ПЛАМЕНИ
+// ==========================================
+
+playFlameSpawn(position) {
+
+  this.playSpatialSound(
+    "flameSpawn",
+    position,
+    {
+      volume: 1.0,
+playbackRate: 1.0,
+refDistance: 12.0,
+maxDistance: 45.0,
+rolloffFactor: 0.35,
+energyEcho: 0.65
+    }
+  );
+
+}
+
+// ==========================================
+// ЗВУК ПОДБОРА ПЛАМЕНИ
+// ==========================================
+
+playFlameCollect() {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0
+  ) {
+    return;
+  }
+
+  const buffer = this.uiBuffers.flameCollect;
+
+  if (!buffer) return;
+
+  // НАСТРОЙКИ ЗВУКА
+
+ const baseVolume = 0.55;
+  const basePitch = 1.0;
+  const echoAmount = 0.95;
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+
+  source.buffer = buffer;
+  source.playbackRate.value = basePitch;
+
+  gain.gain.value = baseVolume;
+
+  source.connect(gain);
+  gain.connect(this.sfxGainNode);
+
+  // КОМНАТНОЕ ЭХО
+
+  this.ensureRoomEcho();
+
+  const echoSend = this.ctx.createGain();
+  echoSend.gain.value = echoAmount;
+
+  if (this.roomEchoInput) {
+    gain.connect(echoSend);
+    echoSend.connect(this.roomEchoInput);
+  }
+
+  source.onended = () => {
+
+    source.disconnect();
+    gain.disconnect();
+    echoSend.disconnect();
+
+  };
+
+  source.start(0);
+}
+
+
+// ==========================================
+// ЗВУК ПОДБОРА СИНЕГО КРИСТАЛЛА
+// ==========================================
+
+playCrystalCollect() {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0
+  ) {
+    return;
+  }
+
+  const buffer = this.uiBuffers.crystalCollect;
+
+  if (!buffer) return;
+
+  // ==========================================
+  // НАСТРОЙКИ ЗВУКА
+  // ==========================================
+
+  const baseVolume = 0.15;
+  const basePitch = 1.15;
+
+  const pitchVariation = 0;
+  const volumeVariationDb = 0;
+
+  // Настройки звонкости.
+
+const brightnessFrequency = 2800;
+const brightnessGain = 3.0;
+
+// Ослабление низких частот.
+
+const lowCutFrequency = 180;
+
+// Количество комнатного эха.
+
+const echoAmount = 0.65;
+
+  // ==========================================
+  // МИКРОРАНДОМИЗАЦИЯ
+  // ==========================================
+
+  const randomPitch =
+    1 + (Math.random() * 2 - 1) * pitchVariation;
+
+  const randomDb =
+    (Math.random() * 2 - 1) * volumeVariationDb;
+
+  const randomVolume = Math.pow(10, randomDb / 20);
+
+  // ==========================================
+  // ВОСПРОИЗВЕДЕНИЕ
+  // ==========================================
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+
+  source.buffer = buffer;
+
+source.playbackRate.value = basePitch * randomPitch;
+  gain.gain.value = Math.min(
+    1,
+    baseVolume * randomVolume
+  );
+
+// ==========================================
+// ОБРАБОТКА ЗВУКА КРИСТАЛЛА
+// ==========================================
+
+// Убираем лишние низкие частоты.
+
+const lowCut = this.ctx.createBiquadFilter();
+
+lowCut.type = "highpass";
+lowCut.frequency.value = lowCutFrequency;
+lowCut.Q.value = 0.707;
+
+// Подчёркиваем стеклянный звон.
+
+const brightness = this.ctx.createBiquadFilter();
+
+brightness.type = "highshelf";
+brightness.frequency.value = brightnessFrequency;
+brightness.gain.value = brightnessGain;
+
+// Основной звук.
+
+source.connect(lowCut);
+lowCut.connect(brightness);
+brightness.connect(gain);
+
+gain.connect(this.sfxGainNode);
+
+// ==========================================
+// КОМНАТНОЕ ЭХО
+// ==========================================
+
+this.ensureRoomEcho();
+
+const echoSend = this.ctx.createGain();
+
+echoSend.gain.value = echoAmount;
+
+if (this.roomEchoInput) {
+
+  gain.connect(echoSend);
+  echoSend.connect(this.roomEchoInput);
+
+}
+
+// ==========================================
+// ОСВОБОЖДЕНИЕ АУДИОУЗЛОВ
+// ==========================================
+
+source.onended = () => {
+
+  source.disconnect();
+  lowCut.disconnect();
+  brightness.disconnect();
+  gain.disconnect();
+  echoSend.disconnect();
+
+};
+
+source.start(0);
+}
+
+playSpatialSound(
+  type,
+  position,
+  {
+    volume = 0.6,
+    playbackRate = 1.0,
+    refDistance = 6.0,
+    maxDistance = 45.0,
+    rolloffFactor = 0.8,
+    energyEcho = 0,
+    roomReverb = 0
+  } = {}
+) {
+
+  if (
+    !this.ctx ||
+    this.ctx.state !== "running" ||
+    !this.sfxGainNode ||
+    this.isMenuMuted ||
+    this.sfxVolume === 0 ||
+    !position
+  ) {
+    return;
+  }
+
+  const buffer = this.uiBuffers[type];
+
+  if (!buffer) return;
+
+  const source = this.ctx.createBufferSource();
+  const gain = this.ctx.createGain();
+  const panner = this.ctx.createPanner();
+
+  source.buffer = buffer;
+  source.playbackRate.value = playbackRate;
+
+  gain.gain.value = Math.max(
+    0,
+    Math.min(1, volume)
+  );
+
+  // Пространственное позиционирование.
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+  panner.refDistance = refDistance;
+  panner.maxDistance = maxDistance;
+  panner.rolloffFactor = rolloffFactor;
+
+  panner.coneInnerAngle = 360;
+  panner.coneOuterAngle = 360;
+
+  panner.positionX.value = position.x;
+  panner.positionY.value = position.y;
+  panner.positionZ.value = position.z;
+
+  // Подключаем к игровому каналу.
+
+  source.connect(gain);
+  gain.connect(panner);
+  panner.connect(this.sfxGainNode);
+
+  // Длинное энергетическое эхо.
+
+const echoSend = this.ctx.createGain();
+echoSend.gain.value = energyEcho;
+
+if (energyEcho > 0) {
+
+  this.ensureEnergyEcho();
+
+  if (this.energyEchoInput) {
+    panner.connect(echoSend);
+    echoSend.connect(this.energyEchoInput);
+  }
+
+}
+
+  // ==========================================
+  // АКУСТИЧЕСКИЙ ОТКЛИК ПОМЕЩЕНИЯ
+  // ==========================================
+
+  let reverbSend = null;
+
+  if (roomReverb > 0) {
+
+    this.ensureLaboratoryReverb();
+
+    if (this.laboratoryReverb) {
+
+      reverbSend = this.ctx.createGain();
+
+      reverbSend.gain.value = roomReverb;
+
+      panner.connect(reverbSend);
+
+      reverbSend.connect(
+        this.laboratoryReverb
+      );
+    }
+  }
+
+  // Освобождение временных аудиоузлов.
+
+  source.onended = () => {
+
+    source.disconnect();
+    gain.disconnect();
+    panner.disconnect();
+    echoSend.disconnect();
+
+    if (reverbSend) {
+      reverbSend.disconnect();
+    }
+  };
+
+  source.start(0);
+}
+
   async playUI(type) {
     // 1. Пытаемся разбудить контекст
     await this.resumeContext();

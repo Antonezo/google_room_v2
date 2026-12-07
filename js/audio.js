@@ -4,6 +4,45 @@ export class AudioManager {
     this.sfxGainNode = null;
     this.uiGainNode = null;
     this.musicGainNode = null; // <-- ДОБАВИЛИ КАНАЛ ДЛЯ МУЗЫКИ
+    // Фоновая музыка комнаты.
+this.roomMusic = null;
+this.roomMusicFadeGain = null;
+this.roomMusicState = "stop";
+this.roomMusicStopTimer = null;
+// Атмосферный фон лаборатории.
+this.labAmbience = null;
+this.labAmbienceBuffer = null;
+this.labAmbienceVolume = 0.28;
+// Случайные атмосферные события.
+
+this.labEventNextTime = null;
+this.labEventRoomId = null;
+
+this.labEventBuffers = {};
+this.labEventBags = {};
+this.labEventSource = null;
+
+// Индивидуальные настройки комнат.
+
+this.labEventConfigs = {
+  1: {
+minInterval: 6,
+maxInterval: 10,
+
+// Общая громкость случайных звуков.
+volume: 1.2,
+
+    sounds: [
+      { id: "lab-event-01", volume: 1.00, cutoff: 1800 },
+      { id: "lab-event-02", volume: 1.25, cutoff: 1800 },
+      { id: "lab-event-03", volume: 1.45, cutoff: 1800 },
+      { id: "lab-event-04", volume: 1.00, cutoff: 1800 },
+      { id: "lab-event-05", volume: 2.80, cutoff: 1800 },
+      { id: "lab-event-06", volume: 0.75, cutoff: 1800 },
+      { id: "lab-event-07", volume: 0.95, cutoff: 1800 }
+    ]
+  }
+};
     this.noiseBuffer = null;
     this.lastHitTime = 0;
     this.sfxVolume = 0.7;
@@ -197,6 +236,670 @@ setSpatialContext(world, listenerBody, raycastResult = null) {
       );
     }
   }
+
+  // ==========================================
+// ФОНОВАЯ МУЗЫКА ROOM 1
+// ==========================================
+
+updateRoomMusic(state) {
+  if (this.roomMusicState === state) return;
+
+  // Создаём проигрыватель только при первом
+  // реальном запуске музыки.
+
+  if (!this.roomMusic) {
+    if (state !== "play") return;
+    if (!this.ctx || !this.musicGainNode) return;
+
+    const music = new Audio();
+
+    music.preload = "none";
+    music.loop = true;
+    music.src = "audio/room1-music.mp3";
+
+    const source =
+      this.ctx.createMediaElementSource(music);
+
+    const fadeGain = this.ctx.createGain();
+
+    fadeGain.gain.value = 0;
+
+    source.connect(fadeGain);
+    fadeGain.connect(this.musicGainNode);
+
+    this.roomMusic = music;
+    this.roomMusicFadeGain = fadeGain;
+  }
+
+  this.roomMusicState = state;
+
+  const music = this.roomMusic;
+  const gain = this.roomMusicFadeGain.gain;
+  const t = this.ctx.currentTime;
+
+  clearTimeout(this.roomMusicStopTimer);
+  this.roomMusicStopTimer = null;
+
+  gain.cancelScheduledValues(t);
+  gain.setValueAtTime(gain.value, t);
+
+  // Воспроизведение с плавным нарастанием.
+
+  if (state === "play") {
+gain.setValueAtTime(0, t);
+gain.setValueAtTime(0, t + 3.0);
+
+gain.linearRampToValueAtTime(
+  0.15,
+  t + 18.0
+);
+
+    music.play().catch((error) => {
+      console.warn("[MUSIC]", error);
+
+      // Повторяем попытку после действия игрока,
+      // если браузер заблокировал автовоспроизведение.
+      if (error.name === "NotAllowedError") {
+        document.addEventListener("click", () => {
+          if (this.roomMusicState === "play") {
+            this.roomMusicState = "pause";
+            this.updateRoomMusic("play");
+          }
+        }, { once: true });
+      }
+    });
+
+    return;
+  }
+
+  // Пауза с сохранением позиции композиции.
+
+  if (state === "pause") {
+    music.pause();
+    gain.setValueAtTime(0, t);
+    return;
+  }
+
+  // Плавное затухание при выходе из комнаты.
+
+  if (state === "fade") {
+    gain.linearRampToValueAtTime(
+      0,
+      t + 1.8
+    );
+
+    this.roomMusicStopTimer = setTimeout(() => {
+      music.pause();
+      music.currentTime = 0;
+      this.roomMusicStopTimer = null;
+    }, 1800);
+
+    return;
+  }
+
+  // Полная остановка.
+
+  music.pause();
+  music.currentTime = 0;
+  gain.setValueAtTime(0, t);
+}
+
+// ==========================================
+// АТМОСФЕРНЫЙ ФОН ЛАБОРАТОРИИ
+// ==========================================
+
+// ==========================================
+// ЭХО АТМОСФЕРНЫХ СОБЫТИЙ
+// ==========================================
+
+createLabEventEcho(output) {
+  const ctx = this.ctx;
+
+  const input = ctx.createGain();
+  const convolver = ctx.createConvolver();
+  const damping = ctx.createBiquadFilter();
+  const wetGain = ctx.createGain();
+
+  // Продолжительность акустического хвоста.
+  const duration = 3.5;
+
+  const length = Math.floor(
+    ctx.sampleRate * duration
+  );
+
+  const impulse = ctx.createBuffer(
+    2,
+    length,
+    ctx.sampleRate
+  );
+
+  for (let channel = 0; channel < 2; channel++) {
+    const data = impulse.getChannelData(channel);
+
+    let noise = 0;
+
+    for (let i = 0; i < length; i++) {
+      const progress = i / length;
+
+      noise += (
+        Math.random() * 2 - 1 - noise
+      ) * 0.3;
+
+      const attack = Math.min(
+        1,
+        i / (ctx.sampleRate * 0.04)
+      );
+
+      const decay = Math.pow(
+        1 - progress,
+        3.0
+      );
+
+      data[i] = noise * decay * attack;
+    }
+  }
+
+  convolver.buffer = impulse;
+  convolver.normalize = true;
+
+  damping.type = "lowpass";
+  damping.frequency.value = 1600;
+  damping.Q.value = 0.5;
+
+  input.gain.value = 1.0;
+  wetGain.gain.value = 0.65;
+
+  input.connect(convolver);
+  convolver.connect(damping);
+  damping.connect(wetGain);
+  wetGain.connect(output);
+
+  return {
+    input,
+    convolver,
+    damping,
+    wetGain
+  };
+}
+
+// ==========================================
+// ПРОСТРАНСТВЕННЫЙ ЗВУК ВЕНТИЛЯЦИИ
+// ==========================================
+
+createVentilationPanner(position, rolloff = 0.65) {
+  const panner = this.ctx.createPanner();
+
+  panner.panningModel = "HRTF";
+  panner.distanceModel = "linear";
+
+  panner.refDistance = 10.0;
+  panner.maxDistance = 45.0;
+  panner.rolloffFactor = rolloff;
+
+  panner.positionX.value = position.x;
+  panner.positionY.value = position.y;
+  panner.positionZ.value = position.z;
+
+  return panner;
+}
+
+startLabAmbience(ventilationPanels = []) {
+  if (this.labAmbience) return;
+
+  if (
+    !this.ctx ||
+    !this.sfxGainNode ||
+    this.ctx.state !== "running"
+  ) return;
+
+  const ctx = this.ctx;
+  const now = ctx.currentTime;
+
+  // Общая громкость атмосферного фона.
+
+  const master = ctx.createGain();
+
+  master.gain.value = 0;
+  master.connect(this.sfxGainNode);
+
+  // Независимый канал атмосферных событий.
+
+const eventsMaster = ctx.createGain();
+
+eventsMaster.gain.value = 1;
+eventsMaster.connect(this.sfxGainNode);
+
+const eventEcho = this.createLabEventEcho(
+  eventsMaster
+);
+
+  // ==========================================
+  // СЛОЙ 1 — ГЛУХОЙ ТЕХНИЧЕСКИЙ ГУЛ
+  // ==========================================
+
+  const hum = ctx.createOscillator();
+  const humGain = ctx.createGain();
+
+  hum.type = "sine";
+  hum.frequency.value = 58;
+  humGain.gain.value = 0.12;
+
+  hum.connect(humGain);
+  humGain.connect(master);
+
+  // ==========================================
+  // СЛОЙ 2 — ДВИЖЕНИЕ ВОЗДУХА
+  // ==========================================
+
+  // Буфер создаётся только один раз.
+
+  if (!this.labAmbienceBuffer) {
+    const loopLength = ctx.sampleRate * 8;
+const overlap = Math.floor(ctx.sampleRate * 0.25);
+const length = loopLength + overlap;
+
+    const buffer = ctx.createBuffer(
+      1,
+      length,
+      ctx.sampleRate
+    );
+
+    const data = buffer.getChannelData(0);
+
+    let last = 0;
+
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+
+      last = (last + 0.02 * white) / 1.02;
+
+      data[i] = last * 2.5;
+    }
+
+// Бесшовное соединение начала и конца шума.
+
+for (let i = 0; i < overlap; i++) {
+  const progress = i / (overlap - 1);
+
+  const fadeIn = Math.sin(
+    progress * Math.PI / 2
+  );
+
+  const fadeOut = Math.cos(
+    progress * Math.PI / 2
+  );
+
+  data[i] =
+    data[i] * fadeIn +
+    data[loopLength + i] * fadeOut;
+}
+
+    this.labAmbienceBuffer = buffer;
+  }
+
+  const air = ctx.createBufferSource();
+  const airFilter = ctx.createBiquadFilter();
+  const airGain = ctx.createGain();
+
+air.buffer = this.labAmbienceBuffer;
+air.loop = true;
+air.loopStart = 0;
+air.loopEnd = 8;
+
+  airFilter.type = "bandpass";
+  airFilter.frequency.value = 320;
+  airFilter.Q.value = 0.65;
+
+  airGain.gain.value = 0.35;
+
+air.connect(airFilter);
+airFilter.connect(airGain);
+
+// Пространственные источники шума воздуха.
+
+const ventilationNodes = {};
+
+if (ventilationPanels.length > 0) {
+  ventilationPanels.forEach((panel, index) => {
+    const panner = this.createVentilationPanner(
+      panel.position,
+      0.65
+    );
+
+    const gain = ctx.createGain();
+
+    gain.gain.value =
+      1.5 / ventilationPanels.length;
+
+    airGain.connect(panner);
+    panner.connect(gain);
+    gain.connect(master);
+
+    ventilationNodes[`ventPanner${index}`] = panner;
+    ventilationNodes[`ventGain${index}`] = gain;
+  });
+} else {
+  airGain.connect(master);
+}
+
+  // ==========================================
+  // МЕДЛЕННЫЕ КОЛЕБАНИЯ ПОТОКА ВОЗДУХА
+  // ==========================================
+
+  const modulation = ctx.createOscillator();
+  const modulationGain = ctx.createGain();
+
+  modulation.type = "sine";
+  modulation.frequency.value = 0.07;
+
+  modulationGain.gain.value = 0.035;
+
+  modulation.connect(modulationGain);
+  modulationGain.connect(airGain.gain);
+
+  hum.start(now);
+  air.start(now);
+  modulation.start(now);
+
+  // Очень плавное появление фона.
+
+  master.gain.setValueAtTime(0, now);
+
+  master.gain.linearRampToValueAtTime(
+    this.labAmbienceVolume,
+    now + 5.0
+  );
+
+this.labAmbience = {
+  master,
+  eventsMaster,
+echoInput: eventEcho.input,
+echoConvolver: eventEcho.convolver,
+echoDamping: eventEcho.damping,
+echoWetGain: eventEcho.wetGain,
+  hum,
+    humGain,
+    air,
+    airFilter,
+    airGain,
+    modulation,
+    modulationGain,
+    ...ventilationNodes
+  };
+
+  this.labVentilationPositions =
+    ventilationPanels.map(panel => ({
+      x: panel.position.x,
+      y: panel.position.y,
+      z: panel.position.z
+    }));
+}
+
+// ==========================================
+// ОСТАНОВКА АТМОСФЕРНОГО ФОНА
+// ==========================================
+
+stopLabAmbience(duration = 0.8) {
+  if (!this.labAmbience || !this.ctx) return;
+
+  const nodes = this.labAmbience;
+  const now = this.ctx.currentTime;
+
+  this.labAmbience = null;
+
+  const gain = nodes.master.gain;
+
+  gain.cancelAndHoldAtTime(now);
+
+  gain.linearRampToValueAtTime(
+    0,
+    now + duration
+  );
+
+  // Затухание случайных атмосферных звуков.
+
+const eventsGain = nodes.eventsMaster.gain;
+
+eventsGain.cancelAndHoldAtTime(now);
+
+eventsGain.linearRampToValueAtTime(
+  0,
+  now + duration
+);
+
+  const stopTime = now + duration + 0.05;
+
+  // Останавливаем текущее атмосферное событие.
+
+if (this.labEventSource) {
+  this.labEventSource.stop(stopTime);
+  this.labEventSource = null;
+}
+
+  nodes.air.onended = () => {
+    for (const node of Object.values(nodes)) {
+      node.disconnect();
+    }
+  };
+
+  nodes.hum.stop(stopTime);
+  nodes.air.stop(stopTime);
+  nodes.modulation.stop(stopTime);
+}
+
+// ==========================================
+// СЛУЧАЙНЫЕ АТМОСФЕРНЫЕ СОБЫТИЯ
+// ==========================================
+
+updateLabEvents(roomId, allowed) {
+  const config = this.labEventConfigs[roomId];
+
+  if (
+    !config ||
+    !this.labAmbience ||
+    !this.ctx ||
+    this.ctx.state !== "running"
+  ) {
+    this.labEventNextTime = null;
+    this.labEventRoomId = null;
+    return;
+  }
+
+  const now = this.ctx.currentTime;
+
+  if (this.labEventRoomId !== roomId) {
+    this.labEventRoomId = roomId;
+    this.labEventNextTime = null;
+  }
+
+  // Не запускаем звуки во время
+  // важных игровых событий.
+
+  if (!allowed) {
+    if (
+      this.labEventNextTime !== null &&
+      now >= this.labEventNextTime
+    ) {
+      this.labEventNextTime = now + 2;
+    }
+
+    return;
+  }
+
+  const getDelay = () =>
+    config.minInterval +
+    Math.random() *
+    (config.maxInterval - config.minInterval);
+
+  if (this.labEventNextTime === null) {
+    this.labEventNextTime = now + getDelay();
+    return;
+  }
+
+  if (now < this.labEventNextTime) return;
+
+  // Не накладываем звуки друг на друга.
+
+  if (this.labEventSource) return;
+
+  // Индивидуальная очередь для каждой комнаты.
+
+  if (!this.labEventBags[roomId]) {
+    this.labEventBags[roomId] = {
+      remaining: [],
+      last: null
+    };
+  }
+
+  const bag = this.labEventBags[roomId];
+
+  // ==========================================
+  // SHUFFLE BAG — ПЕРЕМЕШИВАНИЕ БЕЗ ПОВТОРОВ
+  // ==========================================
+
+  if (bag.remaining.length === 0) {
+    bag.remaining = config.sounds.filter(
+      sound => this.labEventBuffers[sound.id]
+    );
+
+    // Перемешиваем весь набор.
+
+    for (let i = bag.remaining.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+
+      [bag.remaining[i], bag.remaining[j]] =
+        [bag.remaining[j], bag.remaining[i]];
+    }
+
+    // Исключаем повтор на границе двух циклов.
+
+    if (
+      bag.remaining.length > 1 &&
+      bag.remaining[0].id === bag.last
+    ) {
+      const j = 1 + Math.floor(
+        Math.random() * (bag.remaining.length - 1)
+      );
+
+      [bag.remaining[0], bag.remaining[j]] =
+        [bag.remaining[j], bag.remaining[0]];
+    }
+  }
+
+  if (!bag.remaining.length) {
+    this.labEventNextTime = now + getDelay();
+    return;
+  }
+
+  const sound = bag.remaining.shift();
+
+  bag.last = sound.id;
+
+  const duration = this.playLabEvent(
+    sound,
+    config.volume
+  );
+
+  // Интервал отсчитывается после окончания звука.
+
+  this.labEventNextTime =
+    now + duration + getDelay();
+}
+
+// ==========================================
+// ГЕНЕРАЦИЯ АТМОСФЕРНЫХ ЗВУКОВ
+// ==========================================
+
+playLabEvent(sound, volume = 1.0) {
+  if (!this.ctx || !this.labAmbience) return 0;
+
+  const buffer = this.labEventBuffers[sound.id];
+
+  if (!buffer) return 0;
+
+  const ctx = this.ctx;
+  const now = ctx.currentTime;
+
+  const source = ctx.createBufferSource();
+  const wallFilter = ctx.createBiquadFilter();
+  const eventGain = ctx.createGain();
+ const positions = this.labVentilationPositions || [];
+
+const position = positions.length
+  ? positions[
+      Math.floor(Math.random() * positions.length)
+    ]
+  : null;
+
+const pan = position
+  ? this.createVentilationPanner(position, 0.45)
+  : ctx.createStereoPanner();
+
+  source.buffer = buffer;
+
+  // Небольшой случайный разброс скорости.
+
+  const rate = 0.94 + Math.random() * 0.12;
+
+  source.playbackRate.value = rate;
+
+  // Приглушение звука стенами.
+
+  wallFilter.type = "lowpass";
+
+  wallFilter.frequency.value =
+    sound.cutoff * (0.85 + Math.random() * 0.3);
+
+  wallFilter.Q.value = 0.6;
+
+  // Индивидуальная и случайная громкость.
+
+  eventGain.gain.value =
+    volume *
+    sound.volume *
+    (0.85 + Math.random() * 0.3);
+
+// Случайное направление используется только
+// при отсутствии вентиляционных решёток.
+
+if (!position) {
+  pan.pan.value =
+    (Math.random() * 2 - 1) * 0.8;
+}
+
+  source.connect(wallFilter);
+  wallFilter.connect(eventGain);
+  eventGain.connect(pan);
+
+  pan.connect(this.labAmbience.eventsMaster);
+  // Отражения в технических помещениях.
+
+pan.connect(this.labAmbience.echoInput);
+
+  this.labEventSource = source;
+
+  source.onended = () => {
+    source.disconnect();
+    wallFilter.disconnect();
+    eventGain.disconnect();
+    pan.disconnect();
+
+    if (this.labEventSource === source) {
+      this.labEventSource = null;
+    }
+  };
+
+  console.log(
+    "[LAB EVENT]",
+    sound.id,
+    "Volume:",
+    eventGain.gain.value.toFixed(2)
+  );
+
+  source.start(now);
+
+  return buffer.duration / rate;
+}
 
   playScanSound() {
     if (!this.uiBuffers.connection || !this.ctx) return;
@@ -899,6 +1602,29 @@ if (surfBuffer && (
         return null;
       }
     };
+
+    // Загрузка атмосферных звуков всех комнат.
+
+const labSoundIds = [
+  ...new Set(
+    Object.values(this.labEventConfigs)
+      .flatMap(config =>
+        config.sounds.map(sound => sound.id)
+      )
+  )
+];
+
+await Promise.all(
+  labSoundIds.map(async id => {
+    const buffer = await load(
+      `audio/ambience/${id}.mp3`
+    );
+
+    if (buffer) {
+      this.labEventBuffers[id] = buffer;
+    }
+  })
+);
 
 const [
   m,

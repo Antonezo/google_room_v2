@@ -266,11 +266,12 @@ class MainMenuGlass3D {
 let mainMenuGlass3D = null;
 
 function initMainMenuGlass3D() {
-  if (mainMenuGlass3D) {
-    return;
-  }
+  // Стеклянные кнопки больше не используются.
+  // Сообщаем системе о готовности меню.
 
-  mainMenuGlass3D = new MainMenuGlass3D();
+  document.documentElement.classList.add(
+    "menu-glass-ready"
+  );
 }
 
 if (document.readyState === "loading") {

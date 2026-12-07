@@ -9,6 +9,7 @@ import { CONFIG } from "./config.js";
 export let tileTex, tileNormalTex, tileRoughTex;
 export let marbleBaseTex, marbleNormalTex, marbleRoughTex;
 export let heatTex, ventGridTex;
+export let ventilationGridTex;
 
 // Текстуры для толкаемых блоков-ступенек
 export let plasticYellowBaseTex, plasticYellowNormalTex, plasticYellowRoughTex;
@@ -219,6 +220,16 @@ floorMetalRoughTex = textureLoader.load(
   (t) => setupFloorMetalTexture(t),
 );
   heatTex = textureLoader.load("Image/heat.png");
+
+  // Настенная вентиляционная решётка.
+
+ventilationGridTex = textureLoader.load(
+  "Image/Ventilation_Grid.png",
+  (t) => {
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+  }
+);
 
   ventGridTex = textureLoader.load("Image/ventGrid.png", (tex) => {
     tex.wrapS = THREE.RepeatWrapping;

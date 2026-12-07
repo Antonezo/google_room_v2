@@ -3205,30 +3205,13 @@ if (finale.showExitCamera) {
       transition.time += dt;
 
       const time = transition.time;
-      const latchDuration = 0.12;
-      const latchProgress = 0.15;
-      const liftStartTime = latchDuration + 0.65;
-      const liftEndTime = liftStartTime + transition.borderDuration;
-
-      // ==========================================
-      // ЗВУК ОТЩЁЛКИВАНИЯ БОРДЮРА
-      // ==========================================
-
-      if (previousTime <= 0 && time > 0) {
-        for (const border of this.levelBuilder.room1TutorialStage4Borders) {
-          const position = border.mesh.getWorldPosition(new THREE.Vector3());
-
-          position.y = this.levelBuilder.floorY;
-
-          audioManager?.playBorderSound("borderUnlock", position);
-        }
-      }
+  const liftEndTime = transition.borderDuration;
 
       // ==========================================
       // ЗВУК ОСНОВНОГО ПОДЪЁМА БОРДЮРА
       // ==========================================
 
-      if (previousTime < liftStartTime && time >= liftStartTime) {
+   if (previousTime <= 0 && time > 0) {
         for (const border of this.levelBuilder.room1TutorialStage4Borders) {
           const position = border.mesh.getWorldPosition(new THREE.Vector3());
 
@@ -3243,10 +3226,11 @@ if (finale.showExitCamera) {
       }
 
       if (previousTime < liftEndTime) {
-        const progress =
-          latchProgress * THREE.MathUtils.smoothstep(time, 0, latchDuration) +
-          (1 - latchProgress) *
-            THREE.MathUtils.smoothstep(time, liftStartTime, liftEndTime);
+      const progress = THREE.MathUtils.smoothstep(
+  time,
+  0,
+  liftEndTime
+);
 
         for (const border of this.levelBuilder.room1TutorialStage4Borders) {
           this.levelBuilder.setRoom1TutorialPlatformProgress(border, progress);
@@ -5086,10 +5070,77 @@ if (finale.showExitCamera) {
     this.heatPool.spawn(spawnPos, vel, scale, 1.0 * env, 0.032);
   }
 
-  tick(currentTime) {
-    requestAnimationFrame(this.tick);
-    this.updateGameHUD();
-    this.updateExitElevatorDisplay();
+// ==========================================
+// END TEMP
+// ==========================================
+
+tick(currentTime) {
+  requestAnimationFrame(this.tick);
+
+  // Управление фоновой музыкой комнаты.
+
+  let musicState = "stop";
+
+  if (
+    this.currentLevelId === 1 &&
+    this.hasStartedGame &&
+    this.isGameActive &&
+    !this.isPreparingGame
+  ) {
+    if (
+      this.isExitingToMenu ||
+      this.isElevatorSequenceActive
+    ) {
+      musicState = "fade";
+    } else if (this.isPaused) {
+      musicState = "pause";
+    } else if (!this.isIntroPlaying) {
+      musicState = "play";
+    }
+  }
+
+  audioManager.updateRoomMusic("stop");
+
+  // Атмосферный фон первой комнаты.
+
+const labAmbienceActive =
+  this.currentLevelId === 1 &&
+  this.hasStartedGame &&
+  this.isGameActive &&
+  !this.isPaused &&
+  !this.isIntroPlaying &&
+  !this.isPreparingGame &&
+  !this.isExitingToMenu &&
+  !this.isElevatorSequenceActive;
+
+if (labAmbienceActive) {
+  audioManager.startLabAmbience(
+    this.levelBuilder.ventilationPanels
+  );
+} else {
+  audioManager.stopLabAmbience(
+    this.isPaused ? 0.15 : 0.8
+  );
+}
+
+// Случайные звуки работающей лаборатории.
+
+const labEventsAllowed =
+  labAmbienceActive &&
+  !this.roomFinale &&
+  !this.room1Tutorial.platformAnimation.active &&
+  (
+    this.room1Tutorial.state === "collecting" ||
+    this.room1Tutorial.state === "goal"
+  );
+
+audioManager.updateLabEvents(
+  labAmbienceActive ? this.currentLevelId : null,
+  labEventsAllowed
+);
+
+  this.updateGameHUD();
+  this.updateExitElevatorDisplay();
     if (this.isPreparingGame) {
       return;
     }

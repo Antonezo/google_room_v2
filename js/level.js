@@ -24,7 +24,8 @@ import {
 stage5RubberRoughTex,
 floorMetalColorTex,
 floorMetalNormalTex,
-floorMetalRoughTex,
+  floorMetalRoughTex,
+  ventilationGridTex,
 } from "./scene.js";
 const ROOM1_STAGE4_BORDER_WIDTH = 4.0;
 export class LevelBuilder {
@@ -70,6 +71,7 @@ export class LevelBuilder {
     this.currentRoomBodies = [];
     this.staticBodies = [];
     this.pushableObjects = [];
+    this.ventilationPanels = [];
 
     // Материалы комнат, сохранённые во время предварительного прогрева.
     //
@@ -278,6 +280,8 @@ export class LevelBuilder {
   }
 
   clearCurrentRoom() {
+    // Удаляем ссылки на вентиляцию предыдущей комнаты.
+this.ventilationPanels.length = 0;
     // ==========================================
     // ОСВОБОЖДЕНИЕ СОБСТВЕННЫХ ТЕКСТУР ЛИФТОВ
     // ==========================================
@@ -1795,6 +1799,45 @@ if (acousticRim) {
     }
   }
 
+  // ==========================================
+// ВЕНТИЛЯЦИОННАЯ ПАНЕЛЬ
+// ==========================================
+
+createVentilationPanel({
+  x,
+  y,
+  z,
+  width = 4.0,
+  height = 2.0,
+  rotationY = 0
+}) {
+const material = new THREE.MeshStandardMaterial({
+  map: ventilationGridTex,
+  color: 0xffffff,
+  roughness: 0.65,
+  metalness: 0.1
+});
+
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    material
+  );
+
+  mesh.name = "VentilationPanel";
+
+  mesh.position.set(x, y, z);
+  mesh.rotation.y = rotationY;
+
+  mesh.userData.skipWallMaterialUpdate = true;
+
+this.registerMesh(mesh);
+
+// Регистрируем источник пространственного звука.
+this.ventilationPanels.push(mesh);
+
+return mesh;
+}
+
   buildRoom1VisualWalls() {
     const roomW = 30;
     const roomD = 30;
@@ -1847,6 +1890,19 @@ if (acousticRim) {
       new THREE.Vector3(15, wallCenterY, 30),
       new THREE.Vector3(0, -Math.PI / 2, 0),
     );
+
+// Вентиляционная панель Room 1.
+
+this.createVentilationPanel({
+  x: 14.95,
+  y: this.ceilingY - 2.5,
+  z: 17.5,
+
+  width: 4.0,
+  height: 2.0,
+
+  rotationY: -Math.PI / 2
+});
 
     this.addPanelWallWithElevatorOpening({
       wallWidth: roomW,

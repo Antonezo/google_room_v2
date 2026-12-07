@@ -22,21 +22,42 @@
     visibility 0s linear 0s;
 }
 
-/* Сам фон. loader-menu.css находится в папке css/,
-   поэтому путь к Image идёт через ../ */
+/* ==========================================
+   АДАПТИВНЫЕ ФОНЫ МЕНЮ
+   ========================================== */
+
 .start-menu-background {
   position: absolute;
   inset: 0;
 
-  background-image: url("../Image/menu/start-menu-bg.webp");
+  background-image: url("../Image/menu/submenu-bg.webp");
+
   background-repeat: no-repeat;
   background-position: center center;
-  background-size: cover;
-
-  transform: scale(1.002);
-  transform-origin: center 58%;
+  background-size: contain;
 
   pointer-events: none;
+}
+
+/* Главное меню — с названием игры. */
+
+#loader-doors:has(#view-main.active)
+.start-menu-background {
+  background-image: url("../Image/menu/start-menu-bg.webp");
+}
+
+/* Широкоформатные изображения. */
+
+@media (min-aspect-ratio: 19 / 10) {
+
+  .start-menu-background {
+    background-image: url("../Image/menu/submenu-bg-wide.webp");
+  }
+
+  #loader-doors:has(#view-main.active)
+  .start-menu-background {
+    background-image: url("../Image/menu/start-menu-bg-wide.webp");
+  }
 }
 
 /* Очень лёгкая виньетка помогает UI читаться,
@@ -105,47 +126,96 @@
 #futuristic-start-menu.game-started * {
   pointer-events: none;
 }
+
+/* ==========================================
+   NO MARBLES LEFT — ЛОГОТИП ИГРЫ
+   ========================================== */
+
 .start-menu-title {
-  margin: 0 0 12px 0;
+  display: flex;
+  flex-direction: column;
 
-  text-align: center;
-  text-transform: uppercase;
+  width: max-content;
+  max-width: 100%;
 
-  font-family: "Orbitron", sans-serif;
-  font-size: clamp(34px, 4vw, 52px);
-  font-weight: 700;
-  letter-spacing: 7px;
+  margin: 0 auto 20px;
+
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-weight: 400;
+  font-size: clamp(24px, 3.6vw, 70px);
+
   line-height: 1;
+  letter-spacing: 0;
 
-  color: #f8fdff;
+  color: #e5faff;
 
   text-shadow:
-    0 0 8px rgba(255, 255, 255, 0.45),
-    0 0 26px rgba(90, 220, 255, 0.32),
-    0 5px 16px rgba(0, 0, 0, 0.18);
+    0 0 12px rgba(170, 240, 255, 0.25),
+    0 0 32px rgba(90, 220, 255, 0.16);
+
+  user-select: none;
 }
 
-.start-menu-title::after {
-  content: "";
+/* Первая строка — N и пунктирное кольцо. */
 
+.logo-first-line {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+
+  font-size: 1.2em;
+  gap: 0.08em;
+
+  line-height: 0.9;
+}
+
+/* Буква N. */
+
+.logo-letter-n {
+  display: block;
+  font-weight: 400;
+}
+
+/* Пунктирная буква O. */
+
+.logo-letter-o {
   display: block;
 
-  width: 220px;
-  max-width: 62%;
-  height: 1px;
+  width: 0.73em;
+  height: 0.73em;
 
-  margin: 12px auto 0;
+  flex-shrink: 0;
 
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(170, 240, 255, 0.75),
-    transparent
+  filter: drop-shadow(
+    0 0 5px rgba(170, 240, 255, 0.3)
   );
+}
 
-  box-shadow: 0 0 10px rgba(90, 220, 255, 0.22);
+/* Вторая строка — MARBLES. */
 
-  opacity: 0.8;
+.logo-second-line {
+  display: block;
+
+  font-size: 1em;
+  font-weight: 400;
+  letter-spacing: 0.015em;
+
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* Третья строка — LEFT. */
+
+.logo-third-line {
+  display: block;
+
+  font-size: 0.48em;
+  font-weight: 400;
+  letter-spacing: 0.05em;
+
+  margin-top: 0.08em;
+
+  text-align: right;
 }
 
 /* ==========================================================================
@@ -399,12 +469,6 @@ box-shadow: none;
   @media (max-height: 760px) {
     .start-menu-ui {
       padding-top: 38px;
-    }
-
-    .start-menu-title {
-      font-size: 28px;
-      letter-spacing: 5px;
-      margin-bottom: 10px;
     }
 
     #futuristic-start-menu .sk-btn {
@@ -3471,5 +3535,221 @@ will-change: left, top, width, height, opacity, transform;
   100% {
     transform: translateX(-50%) translateY(-132px);
     opacity: 0;
+  }
+}
+
+/* ==========================================
+   NO MARBLES LEFT — ГЛАВНОЕ МЕНЮ
+   ========================================== */
+
+#loader-doors {
+--menu-image-width: min(100vw, 177.777778vh);
+--menu-image-height: min(100vh, 56.25vw);
+
+  --menu-unit: calc(var(--menu-image-height) / 100);
+}
+
+/* Единый масштаб с фоновой картинкой. */
+
+.start-menu-ui:has(#view-main.active) {
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+#futuristic-start-menu:has(#view-main.active) {
+  width: var(--menu-image-width);
+  height: var(--menu-image-height);
+  max-height: none;
+
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* Расположение меню в дверном проёме. */
+
+#futuristic-start-menu #view-main {
+  position: absolute;
+
+  top: 55%;
+  left: 45.2%;
+
+  width: 10%;
+  margin: 0;
+
+  gap: calc(var(--menu-unit) * 0.5);
+
+  align-items: stretch;
+  pointer-events: auto;
+}
+
+/* Общая вертикальная линия. */
+
+#futuristic-start-menu #view-main::before {
+  content: "";
+
+  position: absolute;
+
+  left: 0;
+  top: 0;
+  bottom: 0;
+
+  width: calc(var(--menu-unit) * 0.1);
+
+  background: linear-gradient(
+    to bottom,
+    rgba(170, 235, 255, 0.65),
+    rgba(170, 235, 255, 0.2)
+  );
+
+  pointer-events: none;
+}
+
+/* Точки в нижней части линии. */
+
+#futuristic-start-menu #view-main::after {
+  content: "";
+
+  position: absolute;
+
+  left: 0;
+  top: calc(100% + var(--menu-unit) * 0.4);
+
+  width: calc(var(--menu-unit) * 0.3);
+  height: calc(var(--menu-unit) * 0.3);
+
+  border-radius: 50%;
+
+  background: #8acddd;
+
+  transform: translateX(-33%);
+
+  box-shadow:
+    0 calc(var(--menu-unit) * 0.55) 0 #8acddd,
+    0 calc(var(--menu-unit) * 1.1) 0 #8acddd;
+
+  pointer-events: none;
+}
+
+/* ==========================================
+   ТЕКСТОВЫЕ КНОПКИ
+   ========================================== */
+
+#futuristic-start-menu #view-main .sk-btn {
+  position: relative;
+
+  width: 100%;
+
+  height: calc(var(--menu-unit) * 4.2);
+  min-height: calc(var(--menu-unit) * 4.2);
+
+  padding: 0 0 0 calc(var(--menu-unit) * 1.4);
+
+  justify-content: flex-start;
+
+  border: none;
+  border-radius: 0;
+
+  background: transparent;
+  box-shadow: none;
+
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: calc(var(--menu-unit) * 2.0);
+  font-weight: 400;
+
+  letter-spacing: 0;
+  text-align: left;
+
+  color: rgba(220, 240, 248, 0.85);
+  text-shadow: none;
+
+  white-space: nowrap;
+  overflow: visible;
+}
+
+/* Светящийся сегмент напротив пункта меню. */
+
+#futuristic-start-menu #view-main .sk-btn::before {
+  content: "";
+
+  position: absolute;
+
+  left: 0;
+  top: 12%;
+  bottom: 12%;
+
+  width: calc(var(--menu-unit) * 0.3);
+
+  transform: translateX(-33%);
+
+  background: #c7f5ff;
+
+  box-shadow:
+    0 0 8px rgba(123, 222, 255, 0.8);
+
+  opacity: 0;
+
+  transition: opacity 0.2s ease;
+}
+
+/* Первая кнопка подсвечена по умолчанию. */
+
+#futuristic-start-menu
+#view-main:not(:has(.sk-btn:hover, .sk-btn:focus-visible))
+#btn-start-game::before {
+  opacity: 1;
+}
+
+/* Реакция на наведение. */
+
+#futuristic-start-menu #view-main .sk-btn:hover,
+#futuristic-start-menu #view-main .sk-btn:focus-visible {
+  color: #ffffff;
+  background: transparent;
+  box-shadow: none;
+
+  text-shadow:
+    0 0 10px rgba(130, 225, 255, 0.5);
+}
+
+#futuristic-start-menu
+#view-main
+.sk-btn:hover::before,
+#futuristic-start-menu
+#view-main
+.sk-btn:focus-visible::before {
+  opacity: 1;
+}
+
+/* ==========================================
+   ШИРОКОФОРМАТНОЕ ГЛАВНОЕ МЕНЮ
+   ========================================== */
+
+@media (min-aspect-ratio: 19 / 10) {
+
+  #loader-doors {
+    --menu-image-width: min(100vw, 235.714286vh);
+    --menu-image-height: min(100vh, 42.424242vw);
+  }
+
+  #futuristic-start-menu #view-main {
+    top: 55%;
+    left: 46.5%;
+
+    width: 7%;
+
+    gap: calc(var(--menu-unit) * 0.4);
+  }
+
+  #futuristic-start-menu #view-main .sk-btn {
+    font-size: calc(var(--menu-unit) * 1.8);
+
+    height: calc(var(--menu-unit) * 4);
+    min-height: calc(var(--menu-unit) * 4);
+
+    padding-left: calc(var(--menu-unit) * 1.2);
   }
 }

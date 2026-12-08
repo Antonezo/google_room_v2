@@ -3571,13 +3571,13 @@ will-change: left, top, width, height, opacity, transform;
 #futuristic-start-menu #view-main {
   position: absolute;
 
-  top: 55%;
-  left: 45.2%;
+  top: 52%;
+  left: 44.5%;
 
-  width: 10%;
+  width: 12%;
   margin: 0;
 
-  gap: calc(var(--menu-unit) * 0.5);
+  gap: calc(var(--menu-unit) * 0.8);
 
   align-items: stretch;
   pointer-events: auto;
@@ -3640,8 +3640,8 @@ will-change: left, top, width, height, opacity, transform;
 
   width: 100%;
 
-  height: calc(var(--menu-unit) * 4.2);
-  min-height: calc(var(--menu-unit) * 4.2);
+ height: calc(var(--menu-unit) * 5.8);
+min-height: calc(var(--menu-unit) * 5.8);
 
   padding: 0 0 0 calc(var(--menu-unit) * 1.4);
 
@@ -3657,7 +3657,7 @@ will-change: left, top, width, height, opacity, transform;
   -webkit-backdrop-filter: none;
 
   font-family: "Segoe UI", Arial, sans-serif;
-  font-size: calc(var(--menu-unit) * 2.0);
+ font-size: calc(var(--menu-unit) * 2.6);
   font-weight: 400;
 
   letter-spacing: 0;
@@ -3736,20 +3736,21 @@ will-change: left, top, width, height, opacity, transform;
   }
 
   #futuristic-start-menu #view-main {
-    top: 55%;
-    left: 46.5%;
+    top: 52%;
+    left: 46%;
 
-    width: 7%;
+    width: 8.5%;
 
-    gap: calc(var(--menu-unit) * 0.4);
+    gap: calc(var(--menu-unit) * 0.8);
   }
 
   #futuristic-start-menu #view-main .sk-btn {
-    font-size: calc(var(--menu-unit) * 1.8);
+    font-size: calc(var(--menu-unit) * 2.5);
 
-    height: calc(var(--menu-unit) * 4);
-    min-height: calc(var(--menu-unit) * 4);
+    height: calc(var(--menu-unit) * 5.8);
+    min-height: calc(var(--menu-unit) * 5.8);
 
-    padding-left: calc(var(--menu-unit) * 1.2);
+    padding-left: calc(var(--menu-unit) * 1.4);
   }
 }
+

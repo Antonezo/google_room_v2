@@ -410,7 +410,7 @@ exitOutlineOffset: 0.088,
     this.wordManager.onDustExplosion = (pos, intensity) =>
       this.createDustExplosion(pos, intensity);
 
-    this.uiManager = new UIManager({
+this.uiManager = new UIManager({
       canReturnToMenu: () => {
         return !this.isElevatorSequenceActive && !this.isExitingToMenu;
       },
@@ -592,7 +592,7 @@ exitOutlineOffset: 0.088,
         this.lockGameplayCamera();
       },
 
-      onStartGameplay: () => {
+         onStartGameplay: () => {
         this.startGameplaySession();
       },
     });
@@ -5103,6 +5103,16 @@ tick(currentTime) {
 
   // Атмосферный фон первой комнаты.
 
+// Акустическая изоляция при закрытии лифта.
+
+const labElevatorIsolation =
+  this.isElevatorSequenceActive &&
+  (
+    this.elevatorPhase === "elevator_doors_closing" ||
+    this.elevatorPhase === "elevator_transition" ||
+    this.elevatorPhase === "level_direct_transition"
+  );
+
 const labAmbienceActive =
   this.currentLevelId === 1 &&
   this.hasStartedGame &&
@@ -5111,22 +5121,23 @@ const labAmbienceActive =
   !this.isIntroPlaying &&
   !this.isPreparingGame &&
   !this.isExitingToMenu &&
-  !this.isElevatorSequenceActive;
+  !labElevatorIsolation;
 
 if (labAmbienceActive) {
   audioManager.startLabAmbience(
     this.levelBuilder.ventilationPanels
   );
 } else {
-  audioManager.stopLabAmbience(
-    this.isPaused ? 0.15 : 0.8
-  );
+audioManager.stopLabAmbience(
+  this.isPaused ? 0.15 :
+  labElevatorIsolation ? 3.5 : 0.8
+);
 }
-
 // Случайные звуки работающей лаборатории.
 
 const labEventsAllowed =
   labAmbienceActive &&
+  !this.isElevatorSequenceActive &&
   !this.roomFinale &&
   !this.room1Tutorial.platformAnimation.active &&
   (
@@ -6196,13 +6207,11 @@ loadGameAssets(
   // Коллбек завершения
   () => {
     if (progressText) {
-      progressText.innerText = "SYSTEMS"; // Возвращаем оригинальный текст
+      progressText.innerText = "SYSTEMS";
     }
 
-    // Снимаем класс loading, чтобы двери могли реагировать
     document.body.classList.remove("loading");
 
-    // Инстанцируем тяжелый класс ИГРЫ только когда все картинки готовы!
     window.app = new GoogleRoomApp();
   },
 );

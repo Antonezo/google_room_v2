@@ -45,10 +45,10 @@ export function loadGameAssets(onProgress, onComplete) {
   const repeatX = 0.05;
   const repeatY = 0.05;
 
-  tileTex = textureLoader.load("Image/diff_1k.png", (t) =>
+  tileTex = textureLoader.load("Image/diff_1k.webp", (t) =>
     setupTiling(t, repeatX, repeatY),
   );
-  tileNormalTex = textureLoader.load("Image/nor_gl_1k.png", (t) =>
+  tileNormalTex = textureLoader.load("Image/nor_gl_1k.webp", (t) =>
     setupTiling(t, repeatX, repeatY),
   );
   tileRoughTex = textureLoader.load("Image/rough_1k.png", (t) =>
@@ -56,23 +56,23 @@ export function loadGameAssets(onProgress, onComplete) {
   );
 
   stage5RubberColorTex = textureLoader.load(
-  "Image/Rubber-stage5-room1-Color.png",
+  "Image/Rubber-stage5-room1-Color.webp",
   (t) => setupShelfTexture(t, true),
 );
 
 stage5RubberNormalTex = textureLoader.load(
-  "Image/Rubber-stage5-room1-NormalGL.png",
+  "Image/Rubber-stage5-room1-NormalGL.webp",
   (t) => setupShelfTexture(t),
 );
 
 stage5RubberRoughTex = textureLoader.load(
-  "Image/Rubber-stage5-room1-Roughness.png",
+  "Image/Rubber-stage5-room1-Roughness.webp",
   (t) => setupShelfTexture(t),
 );
 
-  marbleBaseTex = textureLoader.load("Image/marble_69_basecolor-1K.png");
-  marbleNormalTex = textureLoader.load("Image/marble_69_normal-1K.png");
-  marbleRoughTex = textureLoader.load("Image/marble_69_roughness-1K.png");
+  marbleBaseTex = textureLoader.load("Image/marble_69_basecolor-1K.webp");
+  marbleNormalTex = textureLoader.load("Image/marble_69_normal-1K.webp");
+  marbleRoughTex = textureLoader.load("Image/marble_69_roughness-1K.webp");
 
   const setupPlasticTexture = (texture, isColor = false) => {
     texture.wrapS = THREE.RepeatWrapping;
@@ -91,7 +91,7 @@ stage5RubberRoughTex = textureLoader.load(
   );
 
   plasticYellowNormalTex = textureLoader.load(
-    "Image/Plastic016B_1K-PNG_NormalGL.png",
+    "Image/Plastic016B_1K-PNG_NormalGL.webp",
     (t) => setupPlasticTexture(t),
   );
 
@@ -107,7 +107,7 @@ stage5RubberRoughTex = textureLoader.load(
   );
 
   plasticGreenNormalTex = textureLoader.load(
-    "Image/Plastic017B_1K-PNG_NormalGL.png",
+    "Image/Plastic017B_1K-PNG_NormalGL.webp",
     (t) => setupPlasticTexture(t),
   );
 
@@ -128,7 +128,7 @@ const setupRubberTexture = (texture) => {
 };
 
 rubberBaseTex = textureLoader.load(
-  "Image/Rubberized_Track_BaseColor.png",
+  "Image/Rubberized_Track_BaseColor.webp",
   (t) => {
     setupRubberTexture(t);
     t.colorSpace = THREE.SRGBColorSpace;
@@ -136,12 +136,12 @@ rubberBaseTex = textureLoader.load(
 );
 
 rubberNormalTex = textureLoader.load(
-  "Image/Rubberized_Track_Normal_GL.png",
+  "Image/Rubberized_Track_Normal_GL.webp",
   (t) => setupRubberTexture(t),
 );
 
 rubberRoughTex = textureLoader.load(
-  "Image/Rubberized_Track_Roughness.png",
+  "Image/Rubberized_Track_Roughness.webp",
   (t) => setupRubberTexture(t),
 );
 
@@ -174,7 +174,7 @@ shelfColorTex = textureLoader.load(
 );
 
 shelfNormalTex = textureLoader.load(
-  "Image/Shelf_Normal_GL.png",
+  "Image/Shelf_Normal_GL.webp",
   (t) =>
     setupShelfTexture(t),
 );
@@ -206,19 +206,20 @@ const setupFloorMetalTexture = (
 };
 
 floorMetalColorTex = textureLoader.load(
-  "Image/Floor_Metal_Color.png",
+  "Image/Floor_Metal_Color.webp",
   (t) => setupFloorMetalTexture(t, true),
 );
 
 floorMetalNormalTex = textureLoader.load(
-  "Image/Floor_Metal_NormalGL.png",
+  "Image/Floor_Metal_NormalGL.webp",
   (t) => setupFloorMetalTexture(t),
 );
 
 floorMetalRoughTex = textureLoader.load(
-  "Image/Floor_Metal_Roughness.png",
+  "Image/Floor_Metal_Roughness.webp",
   (t) => setupFloorMetalTexture(t),
 );
+
   heatTex = textureLoader.load("Image/heat.png");
 
   // Настенная вентиляционная решётка.

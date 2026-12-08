@@ -622,9 +622,10 @@ if (this.btnLang) {
         2,
       ) * multiplier;
 
-    if (
-      audioManager?.playVolumePreview
-    ) {
+if (
+  previewScale > 0 &&
+  audioManager?.playVolumePreview
+) {
       audioManager.playVolumePreview(
         "click",
         volumeFloat * previewScale,
@@ -646,9 +647,9 @@ if (this.btnLang) {
 setupSlider(
   this.sliderMusic,
   this.valMusic,
-  "setMusicVolume",
-  1.5,
+  "setAmbienceVolume",
   1.0,
+  0,
 );
   }
 

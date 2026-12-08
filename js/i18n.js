@@ -31,7 +31,7 @@ export const translations = {
     back: "MAIN MENU",
     sfx: "SFX VOLUME",
     titleMenu: "MAIN MENU",
-    music: "MUSIC VOLUME",
+   music: "AMBIENCE",
    langTitle: "LANGUAGE",
 
 controls: "CONTROLS",
@@ -87,7 +87,7 @@ inGameMenu: "MENU",
     back: "ГЛАВНОЕ МЕНЮ",
     titleMenu: "ГЛАВНОЕ МЕНЮ",
     sfx: "ГРОМКОСТЬ ЭФФЕКТОВ",
-    music: "ГРОМКОСТЬ МУЗЫКИ",
+   music: "АТМОСФЕРА",
    langTitle: "ЯЗЫК",
 
 controls: "УПРАВЛЕНИЕ",

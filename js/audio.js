@@ -13,6 +13,8 @@ this.roomMusicStopTimer = null;
 this.labAmbience = null;
 this.labAmbienceBuffer = null;
 this.labAmbienceVolume = 0.28;
+this.ambienceGainNode = null;
+this.ambienceVolume = 0.25;
 // Случайные атмосферные события.
 
 this.labEventNextTime = null;
@@ -45,7 +47,7 @@ volume: 1.2,
 };
     this.noiseBuffer = null;
     this.lastHitTime = 0;
-    this.sfxVolume = 0.7;
+    this.sfxVolume = 0.5;
     this.isMenuMuted = true;
 
     // Хранилище для звуков интерфейса
@@ -188,6 +190,10 @@ setSpatialContext(world, listenerBody, raycastResult = null) {
     this.sfxGainNode = this.ctx.createGain();
     this.sfxGainNode.gain.value = 0;
     this.sfxGainNode.connect(this.ctx.destination);
+    // Независимый канал атмосферы.
+this.ambienceGainNode = this.ctx.createGain();
+this.ambienceGainNode.gain.value = 0;
+this.ambienceGainNode.connect(this.ctx.destination);
 
     // Канал звуков интерфейса (клики, сканирование)
     this.uiGainNode = this.ctx.createGain();
@@ -225,6 +231,21 @@ setSpatialContext(world, listenerBody, raycastResult = null) {
       );
     }
   }
+
+  setAmbienceVolume(volume) {
+  this.ambienceVolume = Math.max(
+    0,
+    Math.min(1, volume)
+  );
+
+  if (this.ambienceGainNode && !this.isMenuMuted) {
+    this.ambienceGainNode.gain.setTargetAtTime(
+      this.ambienceVolume * 0.7,
+      this.ctx.currentTime,
+      0.1
+    );
+  }
+}
 
   setMusicVolume(volume) {
     if (this.musicGainNode) {
@@ -460,14 +481,14 @@ startLabAmbience(ventilationPanels = []) {
   const master = ctx.createGain();
 
   master.gain.value = 0;
-  master.connect(this.sfxGainNode);
+master.connect(this.ambienceGainNode);
 
   // Независимый канал атмосферных событий.
 
 const eventsMaster = ctx.createGain();
 
 eventsMaster.gain.value = 1;
-eventsMaster.connect(this.sfxGainNode);
+eventsMaster.connect(this.ambienceGainNode);
 
 const eventEcho = this.createLabEventEcho(
   eventsMaster
@@ -647,14 +668,19 @@ stopLabAmbience(duration = 0.8) {
 
   this.labAmbience = null;
 
-  const gain = nodes.master.gain;
+const gain = nodes.master.gain;
 
-  gain.cancelAndHoldAtTime(now);
 
-  gain.linearRampToValueAtTime(
-    0,
-    now + duration
-  );
+const currentVolume = gain.value;
+
+gain.cancelScheduledValues(now);
+
+gain.setValueAtTime(currentVolume, now);
+
+gain.linearRampToValueAtTime(
+  0,
+  now + duration
+);
 
   // Затухание случайных атмосферных звуков.
 
@@ -2766,25 +2792,52 @@ async playVolumePreview(type, volume) {
 }
 
   // 4. Плавное появление и затухание
-  fadeIn(duration = 1.0) {
-    if (!this.ctx || !this.sfxGainNode) return;
-    this.isMenuMuted = false;
-    const t = this.ctx.currentTime;
+fadeIn(duration = 1.0) {
+  if (!this.ctx || !this.sfxGainNode) return;
 
-    this.sfxGainNode.gain.cancelScheduledValues(t);
-    this.sfxGainNode.gain.setValueAtTime(this.sfxGainNode.gain.value, t);
-    this.sfxGainNode.gain.linearRampToValueAtTime(this.sfxVolume, t + duration);
+  this.isMenuMuted = false;
+  const t = this.ctx.currentTime;
+
+  this.sfxGainNode.gain.cancelScheduledValues(t);
+  this.sfxGainNode.gain.setValueAtTime(
+    this.sfxGainNode.gain.value, t
+  );
+  this.sfxGainNode.gain.linearRampToValueAtTime(
+    this.sfxVolume, t + duration
+  );
+
+  if (this.ambienceGainNode) {
+    const gain = this.ambienceGainNode.gain;
+    gain.cancelAndHoldAtTime(t);
+    gain.linearRampToValueAtTime(
+      this.ambienceVolume * 0.7,
+      t + duration
+    );
   }
+}
 
-  fadeOut(duration = 1.4) {
-    if (!this.ctx || !this.sfxGainNode) return;
-    this.isMenuMuted = true;
-    const t = this.ctx.currentTime;
+fadeOut(duration = 1.4) {
+  if (!this.ctx || !this.sfxGainNode) return;
 
-    this.sfxGainNode.gain.cancelScheduledValues(t);
-    this.sfxGainNode.gain.setValueAtTime(this.sfxGainNode.gain.value, t);
-    this.sfxGainNode.gain.linearRampToValueAtTime(0, t + duration);
+  this.isMenuMuted = true;
+  const t = this.ctx.currentTime;
+
+  this.sfxGainNode.gain.cancelScheduledValues(t);
+  this.sfxGainNode.gain.setValueAtTime(
+    this.sfxGainNode.gain.value, t
+  );
+  this.sfxGainNode.gain.linearRampToValueAtTime(
+    0, t + duration
+  );
+
+  if (this.ambienceGainNode) {
+    const gain = this.ambienceGainNode.gain;
+    gain.cancelAndHoldAtTime(t);
+    gain.linearRampToValueAtTime(
+      0, t + duration
+    );
   }
+}
 
   // 5. Остальные звуки игры
   async playBase64(base64Str) {

@@ -343,8 +343,8 @@ canvas.height = 320;
 
     return {
       lang: this.getCurrentLanguage(),
-      sfx: clampValue(this.sliderSfx?.value ?? 70),
-      music: clampValue(this.sliderMusic?.value ?? 40),
+sfx: clampValue(this.sliderSfx?.value ?? 50),
+music: clampValue(this.sliderMusic?.value ?? 50),
     };
   }
 
@@ -357,7 +357,7 @@ canvas.height = 320;
     });
 
     this.drawSliderRow(this.rowVisuals.get("music"), {
-      label: this.getText("MUSIC", "ФОНОВАЯ МУЗЫКА"),
+      label: this.getText("AMBIENCE", "АТМОСФЕРА"),
       value: state.music,
     });
 
